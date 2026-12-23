@@ -7,6 +7,8 @@ import (
 	"regexp"
 	"time"
 
+	"github.com/sonroyaalmerol/amazon-share/internal/amazon"
+
 	bolt "go.etcd.io/bbolt"
 )
 
@@ -76,7 +78,7 @@ func (s *Server) process(ctx context.Context, poll bool) error {
 				if !poll || !s.live {
 					continue
 				}
-				status, err := s.status(ctx, a, r.AmazonID)
+				status, err := s.status(ctx, a.pair(o), r.AmazonID)
 				if err != nil {
 					log.Printf("tracking verification unavailable for order %s", o.ID)
 					continue
@@ -118,12 +120,12 @@ func (s *Server) place(ctx context.Context, a account, r *record) error {
 	}
 	ctx, cancel := context.WithTimeout(ctx, checkoutTimeout)
 	defer cancel()
-	id, err := s.shop.Place(ctx, a.pair, r.Order.Item, r.Order.MaxCents)
+	id, err := s.shop.Place(ctx, a.pair(r.Order), r.Order.Item, r.Order.MaxCents)
 	if err != nil {
 		log.Printf("checkout failed for order %s: %v", r.Order.ID, err)
 		return s.update(a, r, review)
 	}
-	status, err := s.status(ctx, a, id)
+	status, err := s.status(ctx, a.pair(r.Order), id)
 	if err != nil {
 		return s.update(a, r, review)
 	}
@@ -147,20 +149,20 @@ func (s *Server) attach(a account, r *record, id, status string) error {
 	})
 }
 
-func (s *Server) status(ctx context.Context, a account, id string) (string, error) {
+func (s *Server) status(ctx context.Context, p amazon.Pair, id string) (string, error) {
 	if s.shop == nil || !purchaseID.MatchString(id) {
 		return "", errors.New("browser and valid Amazon order ID required")
 	}
 	ctx, cancel := context.WithTimeout(ctx, checkoutTimeout)
 	defer cancel()
-	status, err := s.shop.Status(ctx, a.pair, id)
+	status, err := s.shop.Status(ctx, p, id)
 	if err == nil {
 		switch status {
 		case ordered, "arriving", "shipped", "out_for_delivery", "delayed", delivered, cancelled:
 			return status, nil
 		}
 	}
-	return "", errors.New("cannot verify purchase and assigned address/card pair")
+	return "", errors.New("cannot verify purchase, assigned card and order address")
 }
 
 func (s *Server) Reconcile(ctx context.Context, id, amazonID string) error {
@@ -187,7 +189,7 @@ func (s *Server) Reconcile(ctx context.Context, id, amazonID string) error {
 		if amazonID == "none" {
 			return s.update(a, &r, cancelled)
 		}
-		status, err := s.status(ctx, a, amazonID)
+		status, err := s.status(ctx, a.pair(r.Order), amazonID)
 		if err != nil {
 			return err
 		}

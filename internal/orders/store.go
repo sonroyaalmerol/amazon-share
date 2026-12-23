@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"regexp"
 	"strings"
@@ -22,15 +23,19 @@ type Shop interface {
 }
 
 type Member struct {
-	Pair     amazon.Pair `json:"pair"`
-	Token    string      `json:"token"`
-	MaxCents int         `json:"max_cents"`
+	Card     string `json:"card"`
+	Token    string `json:"token"`
+	MaxCents int    `json:"max_cents"`
 }
 
 type account struct {
 	key   []byte
-	pair  amazon.Pair
+	card  string
 	limit int
+}
+
+func (a account) pair(o order) amazon.Pair {
+	return amazon.Pair{Address: o.Address, Card: a.card}
 }
 
 type Server struct {
@@ -48,7 +53,8 @@ type Server struct {
 
 type requestBody struct {
 	amazon.Item
-	MaxCents int `json:"max_cents"`
+	Address  string `json:"address"`
+	MaxCents int    `json:"max_cents"`
 }
 type order struct {
 	ID string `json:"id"`
@@ -67,15 +73,16 @@ type event struct {
 }
 
 const (
-	pending   = "pending"
-	queued    = "queued"
-	placing   = "placing"
-	review    = "review"
-	expired   = "expired"
-	ordered   = "ordered"
-	cancelled = "cancelled"
-	delivered = "delivered"
-	lifetime  = 15 * time.Minute
+	pending         = "pending"
+	queued          = "queued"
+	placing         = "placing"
+	review          = "review"
+	expired         = "expired"
+	ordered         = "ordered"
+	cancelled       = "cancelled"
+	delivered       = "delivered"
+	lifetime        = 15 * time.Minute
+	maxAddressBytes = 512
 )
 
 var (
@@ -85,15 +92,27 @@ var (
 	purchases    = []byte("purchases")
 	missing      = errors.New("order not found")
 	conflict     = errors.New("order conflict")
+	ErrAddress   = fmt.Errorf("address requires saved label text of at most %d bytes", maxAddressBytes)
 	cardPattern  = regexp.MustCompile(`^[^0-9]*[A-Za-z][^0-9]*[0-9]{4}$`)
 	tokenPattern = regexp.MustCompile(`^[!-~]{32,256}$`)
 )
 
+func normalizeSpaces(s string) string {
+	return strings.Join(strings.Fields(s), " ")
+}
+
+func NormalizeAddress(address string) (string, error) {
+	normalized := normalizeSpaces(address)
+	if normalized == "" || len(normalized) > maxAddressBytes {
+		return "", ErrAddress
+	}
+	return normalized, nil
+}
+
 func (m Member) Validated() (Member, error) {
-	m.Pair.Address = strings.Join(strings.Fields(m.Pair.Address), " ")
-	m.Pair.Card = strings.Join(strings.Fields(m.Pair.Card), " ")
-	if m.Pair.Address == "" || !cardPattern.MatchString(m.Pair.Card) || !tokenPattern.MatchString(m.Token) || m.MaxCents <= 0 || m.MaxCents > 1<<53-1 {
-		return Member{}, errors.New("member requires an address, masked card with issuer and last four digits, 32-256 character token and positive safe limit")
+	m.Card = normalizeSpaces(m.Card)
+	if !cardPattern.MatchString(m.Card) || !tokenPattern.MatchString(m.Token) || m.MaxCents <= 0 || m.MaxCents > 1<<53-1 {
+		return Member{}, errors.New("member requires a masked card with issuer and last four digits, 32-256 character token and positive safe limit")
 	}
 	return m, nil
 }
@@ -103,24 +122,20 @@ func validate(members []Member) (map[[32]byte]account, error) {
 		return nil, errors.New("configure at least one member")
 	}
 	accounts := make(map[[32]byte]account)
-	seen := make(map[amazon.Pair]bool)
+	seen := make(map[string]bool)
 	for _, m := range members {
 		m, err := m.Validated()
 		if err != nil {
 			return nil, err
 		}
-		p := m.Pair
 		token := sha256.Sum256([]byte(m.Token))
-		if _, ok := accounts[token]; ok || seen[p] {
-			return nil, errors.New("duplicate member token or address/card pair")
+		card := strings.ToLower(m.Card)
+		if _, ok := accounts[token]; ok || seen[card] {
+			return nil, errors.New("duplicate member token or card")
 		}
-		seen[p] = true
-		data, err := json.Marshal(p)
-		if err != nil {
-			return nil, err
-		}
-		key := sha256.Sum256(data)
-		accounts[token] = account{key[:], p, m.MaxCents}
+		seen[card] = true
+		key := sha256.Sum256([]byte(m.Card))
+		accounts[token] = account{key[:], m.Card, m.MaxCents}
 	}
 	return accounts, nil
 }

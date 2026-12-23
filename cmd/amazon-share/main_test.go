@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"net"
 	"net/http"
 	"os"
@@ -9,6 +10,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/sonroyaalmerol/amazon-share/internal/orders"
 )
 
 func TestConfiguration(t *testing.T) {
@@ -38,9 +41,14 @@ func TestConfiguration(t *testing.T) {
 	}
 }
 
-func TestOfflineServer(t *testing.T) {
-	dir := t.TempDir()
-	path := filepath.Join(dir, "config.json")
+func TestPreviewRejectsOldArity(t *testing.T) {
+	if err := run(t.Context(), filepath.Join(t.TempDir(), "config.json"), []string{"preview", "1", "B012345678"}); err != errUsage {
+		t.Fatalf("got %v, want usage error", err)
+	}
+}
+
+func writeExampleConfig(t *testing.T, path string) string {
+	t.Helper()
 	example, err := os.ReadFile("../../config.example.json")
 	if err != nil {
 		t.Fatal(err)
@@ -49,6 +57,22 @@ func TestOfflineServer(t *testing.T) {
 	if err := os.WriteFile(path, []byte(strings.ReplaceAll(string(example), "CHANGE_ME", token)), 0600); err != nil {
 		t.Fatal(err)
 	}
+	return token
+}
+
+func TestPreviewRejectsBlankAddress(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.json")
+	writeExampleConfig(t, path)
+	err := run(t.Context(), path, []string{"preview", "1", " ", "B012345678"})
+	if !errors.Is(err, orders.ErrAddress) {
+		t.Fatalf("got %v, want address error", err)
+	}
+}
+
+func TestOfflineServer(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.json")
+	token := writeExampleConfig(t, path)
 	cfg, err := readConfig(path)
 	if err != nil {
 		t.Fatal(err)

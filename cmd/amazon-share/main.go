@@ -24,6 +24,8 @@ import (
 	"github.com/sonroyaalmerol/amazon-share/internal/orders"
 )
 
+var errUsage = errors.New("usage: amazon-share [-config file] token | login | cart | check | serve | product ASIN [options.json] | preview MEMBER_NUMBER ADDRESS ASIN [options.json] | verify MEMBER_NUMBER AMAZON_ID | reconcile LOCAL_ID AMAZON_ID_OR_none")
+
 type config struct {
 	Listen  string          `json:"listen"`
 	Live    bool            `json:"live"`
@@ -83,12 +85,12 @@ func run(ctx context.Context, path string, args []string) error {
 		_, err := fmt.Printf("%x\n", token)
 		return err
 	}
-	arity := map[string]int{"serve": 1, "login": 1, "cart": 1, "check": 1, "preview": 3, "verify": 3, "reconcile": 3}
+	arity := map[string]int{"serve": 1, "login": 1, "cart": 1, "check": 1, "preview": 4, "verify": 3, "reconcile": 3}
 	if len(args) > 0 && args[0] == "product" {
 		arity["product"] = 2
 	}
 	if len(args) == 0 || (len(args) != arity[args[0]] && !((args[0] == "preview" || args[0] == "product") && len(args) == arity[args[0]]+1)) {
-		return errors.New("usage: amazon-share [-config file] token | login | cart | check | serve | product ASIN [options.json] | preview MEMBER_NUMBER ASIN [options.json] | verify MEMBER_NUMBER AMAZON_ID | reconcile LOCAL_ID AMAZON_ID_OR_none")
+		return errUsage
 	}
 	cfg, err := readConfig(path)
 	if err != nil {
@@ -150,6 +152,12 @@ func run(ctx context.Context, path string, args []string) error {
 		if err != nil {
 			return err
 		}
+		var address string
+		if args[0] == "preview" {
+			if address, err = orders.NormalizeAddress(args[2]); err != nil {
+				return err
+			}
+		}
 		browser, err := amazon.Open(cfg.Browser, false)
 		if err != nil {
 			return err
@@ -158,7 +166,7 @@ func run(ctx context.Context, path string, args []string) error {
 		ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 		defer cancel()
 		if args[0] == "verify" {
-			status, err := browser.Status(ctx, member.Pair, args[2])
+			status, err := browser.Status(ctx, amazon.Pair{Card: member.Card}, args[2])
 			if err != nil {
 				return err
 			}
@@ -166,7 +174,7 @@ func run(ctx context.Context, path string, args []string) error {
 			return nil
 		}
 		log.Print("Preview can change checkout preferences. It removes its own item and verifies the cart is empty. Check the cart if an error says it still holds the item.")
-		if err := browser.Preview(ctx, member.Pair, item, member.MaxCents); err != nil {
+		if err := browser.Preview(ctx, amazon.Pair{Address: address, Card: member.Card}, item, member.MaxCents); err != nil {
 			return err
 		}
 		log.Print("Checkout checks passed. Stopped before submission.")

@@ -19,13 +19,14 @@ import (
 )
 
 var family = []Member{
-	{Pair: amazon.Pair{Address: "111 First St Toronto ON A1A 1A1", Card: "Visa ending in 1234"}, Token: strings.Repeat("a", 32), MaxCents: 500},
-	{Pair: amazon.Pair{Address: "222 Second St Toronto ON A1A 1A1", Card: "Visa ending in 1234"}, Token: strings.Repeat("b", 32), MaxCents: 500},
-	{Pair: amazon.Pair{Address: "111 First St Toronto ON A1A 1A1", Card: "Visa ending in 5678"}, Token: strings.Repeat("c", 32), MaxCents: 500},
+	{Card: "Visa ending in 1234", Token: strings.Repeat("a", 32), MaxCents: 500},
+	{Card: "Visa ending in 5678", Token: strings.Repeat("b", 32), MaxCents: 500},
+	{Card: "Visa ending in 9012", Token: strings.Repeat("c", 32), MaxCents: 500},
 }
 
 const (
-	newOrder  = `{"asin":"B012345678","max_cents":500}`
+	address   = "111 First St Toronto ON A1A 1A1"
+	newOrder  = `{"asin":"B012345678","address":"` + address + `","max_cents":500}`
 	apiOrders = "/v1/orders"
 	amazonID  = "111-1234567-1234567"
 )
@@ -38,7 +39,7 @@ type shop struct {
 }
 
 func (s *shop) Place(_ context.Context, p amazon.Pair, item amazon.Item, max int) (string, error) {
-	if p != family[0].Pair || item.ASIN != "B012345678" || max != 500 {
+	if p != (amazon.Pair{Address: address, Card: family[0].Card}) || item.ASIN != "B012345678" || max != 500 {
 		panic("wrong checkout")
 	}
 	s.places++
@@ -48,7 +49,7 @@ func (s *shop) Place(_ context.Context, p amazon.Pair, item amazon.Item, max int
 	return amazonID, nil
 }
 func (s *shop) Status(_ context.Context, p amazon.Pair, id string) (string, error) {
-	if s.mismatch || p != family[0].Pair || id != amazonID {
+	if s.mismatch || p != (amazon.Pair{Address: address, Card: family[0].Card}) || id != amazonID {
 		return "", errors.New("secret")
 	}
 	return s.status, nil
@@ -77,7 +78,7 @@ func request(t *testing.T, s *Server, member Member, method, path, key, body str
 	w := httptest.NewRecorder()
 	s.ServeHTTP(w, r)
 	got := w.Body.String()
-	if w.Code != want || strings.Contains(got, amazonID) || strings.Contains(got, "secret") || strings.Contains(got, "Visa") || strings.Contains(got, "Toronto") {
+	if w.Code != want || strings.Contains(got, amazonID) || strings.Contains(got, "secret") || strings.Contains(got, "Visa") {
 		t.Errorf("%s %s got %d %s want %d", method, path, w.Code, got, want)
 	}
 	return got
@@ -95,14 +96,21 @@ func create(t *testing.T, s *Server, key string) string {
 	return parse[order](t, request(t, s, family[0], "POST", apiOrders, key, newOrder, 201)).ID
 }
 
-func TestPairScope(t *testing.T) {
+func TestCardScope(t *testing.T) {
 	s := start(t, filepath.Join(t.TempDir(), "db"), family, &shop{}, true)
 	id := create(t, s, "k")
+	for _, path := range []string{apiOrders, "/v1/events"} {
+		body := request(t, s, family[0], "GET", path, "", "", 200)
+		if !strings.Contains(body, id) || !strings.Contains(body, address) {
+			t.Fatalf("owner %s response lacks order %s at %q", path, id, address)
+		}
+	}
 	for _, m := range family[1:] {
 		request(t, s, m, "GET", apiOrders+"/"+id, "", "", 404)
 		request(t, s, m, "POST", apiOrders+"/"+id+"/confirm", "", "", 404)
 		for _, path := range []string{apiOrders, "/v1/events"} {
-			if strings.Contains(request(t, s, m, "GET", path, "", "", 200), id) {
+			body := request(t, s, m, "GET", path, "", "", 200)
+			if strings.Contains(body, id) || strings.Contains(body, address) {
 				t.Fatal("order leaked")
 			}
 		}
@@ -115,6 +123,35 @@ func TestPairScope(t *testing.T) {
 		request(t, s, family[0], "POST", apiOrders, "x", body, 400)
 	}
 	request(t, s, family[0], "POST", apiOrders, "", newOrder, 400)
+}
+
+func TestOrderRejectsInvalidAddress(t *testing.T) {
+	s := start(t, filepath.Join(t.TempDir(), "db"), family[:1], &shop{}, false)
+	for _, body := range []string{
+		`{"asin":"B012345678","max_cents":500}`,
+		`{"asin":"B012345678","address":"  \t ","max_cents":500}`,
+		`{"asin":"B012345678","address":"` + strings.Repeat("a", maxAddressBytes+1) + `","max_cents":500}`,
+	} {
+		if got := request(t, s, family[0], "POST", apiOrders, "max", body, 400); got == "" {
+			t.Fatal("missing error body")
+		}
+	}
+	request(t, s, family[0], "POST", apiOrders, "max", `{"asin":"B012345678","address":"`+strings.Repeat("a", maxAddressBytes)+`","max_cents":500}`, 201)
+}
+
+func TestOrderKeyRejectsOtherAddress(t *testing.T) {
+	s := start(t, filepath.Join(t.TempDir(), "db"), family[:1], &shop{}, false)
+	create(t, s, "k")
+	request(t, s, family[0], "POST", apiOrders, "k", strings.Replace(newOrder, address, "222 Second St Toronto ON A1A 1A1", 1), 409)
+}
+
+func TestOrderKeyReplaysWhitespaceVariant(t *testing.T) {
+	s := start(t, filepath.Join(t.TempDir(), "db"), family[:1], &shop{}, false)
+	id := create(t, s, "k")
+	replayed := parse[order](t, request(t, s, family[0], "POST", apiOrders, "k", strings.Replace(newOrder, address, `  111 First  St Toronto ON\tA1A 1A1 `, 1), 200))
+	if replayed.ID != id || replayed.Address != address {
+		t.Fatalf("replayed order %s with address %q, want %s at %q", replayed.ID, replayed.Address, id, address)
+	}
 }
 
 func TestConcurrentConfirmationAndTracking(t *testing.T) {
@@ -289,11 +326,12 @@ func (c crash) Place(ctx context.Context, p amazon.Pair, item amazon.Item, max i
 func TestInvalidConfig(t *testing.T) {
 	for i, m := range []Member{
 		family[0],
-		{Pair: family[1].Pair, Token: family[0].Token, MaxCents: 1},
-		{Pair: family[1].Pair, Token: "weak", MaxCents: 1},
-		{Pair: family[1].Pair, Token: family[1].Token},
-		{Pair: amazon.Pair{Address: "123", Card: "4111111111111111"}, Token: family[1].Token, MaxCents: 1},
-		{Pair: family[0].Pair, Token: family[1].Token, MaxCents: 1},
+		{Card: family[1].Card, Token: family[0].Token, MaxCents: 1},
+		{Card: family[1].Card, Token: "weak", MaxCents: 1},
+		{Card: family[1].Card, Token: family[1].Token},
+		{Card: "4111111111111111", Token: family[1].Token, MaxCents: 1},
+		{Card: family[0].Card, Token: family[1].Token, MaxCents: 1},
+		{Card: strings.ToUpper(family[0].Card), Token: family[1].Token, MaxCents: 1},
 	} {
 		if s, err := Open(filepath.Join(t.TempDir(), fmt.Sprint(i)), []Member{family[0], m}, nil, false); err == nil {
 			s.Close()

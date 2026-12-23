@@ -101,13 +101,16 @@ func (s *Server) options(w http.ResponseWriter, r *http.Request, _ account) {
 func (s *Server) create(w http.ResponseWriter, r *http.Request, a account) {
 	key := r.Header.Get("Idempotency-Key")
 	var req requestBody
-	if !keyPattern.MatchString(key) || len(r.Header.Values("Idempotency-Key")) != 1 || !decode(w, r, &req) || !req.Valid() || req.MaxCents < 1 || req.MaxCents > a.limit {
+	valid := keyPattern.MatchString(key) && len(r.Header.Values("Idempotency-Key")) == 1 && decode(w, r, &req) && req.Valid() && req.MaxCents >= 1 && req.MaxCents <= a.limit
+	address, err := NormalizeAddress(req.Address)
+	if !valid || err != nil {
 		reject(w, 400)
 		return
 	}
+	req.Address = address
 	var rec record
 	code := 201
-	err := s.db.Update(func(tx *bolt.Tx) error {
+	err = s.db.Update(func(tx *bolt.Tx) error {
 		b := tx.Bucket(a.key)
 		index := b.Bucket(keys)
 		if id := index.Get([]byte(key)); id != nil {
@@ -116,7 +119,7 @@ func (s *Server) create(w http.ResponseWriter, r *http.Request, a account) {
 			if err != nil {
 				return err
 			}
-			if rec.Order.MaxCents != req.MaxCents || !rec.Order.Item.Equal(req.Item) {
+			if rec.Order.MaxCents != req.MaxCents || !rec.Order.Item.Equal(req.Item) || rec.Order.Address != req.Address {
 				return conflict
 			}
 			code = 200
