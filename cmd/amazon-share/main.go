@@ -165,7 +165,7 @@ func run(ctx context.Context, path string, args []string) error {
 			log.Printf("Verified order details for member %d, status %s", index, status)
 			return nil
 		}
-		log.Print("Preview can change the cart and checkout preferences. Check and clear the cart afterward.")
+		log.Print("Preview can change checkout preferences. It removes its own item and verifies the cart is empty. Check the cart if an error says it still holds the item.")
 		if err := browser.Preview(ctx, member.Pair, item, member.MaxCents); err != nil {
 			return err
 		}

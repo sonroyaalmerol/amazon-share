@@ -18,6 +18,8 @@ import (
 //go:embed product.js
 var productScript string
 
+var errConfigureVerification = errors.New("could not verify product or selections")
+
 type Item struct {
 	ASIN          string            `json:"asin"`
 	Variant       map[string]string `json:"variant,omitempty"`
@@ -102,7 +104,7 @@ func (s session) configure(item Item, add bool) (Product, error) {
 	defer p.Release(doc)
 	result, err := p.Evaluate(rod.Eval(productScript, s.browser.origin, item, add).This(doc).ByPromise())
 	if err != nil {
-		return product, errors.New("could not verify product or selections")
+		return product, errConfigureVerification
 	}
 	if err = json.Unmarshal([]byte(result.Value.Str()), &product); err != nil {
 		return Product{}, errors.New("unrecognized product response")

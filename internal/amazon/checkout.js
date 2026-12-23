@@ -47,8 +47,14 @@
     }
     if (document.readyState !== 'complete') return ''
 
-    const all = (key, root = document) => [...root.querySelectorAll(selectors[key])]
-        .filter(el => el.checkVisibility({opacityProperty: true, visibilityProperty: true}) && el.getClientRects().length)
+    const addressStep = 'address'
+    const cardStep = 'card'
+    const cardVerify = 'cardVerify'
+    const addressVerify = 'addressVerify'
+    const edit = 'edit'
+    const paymentInstrument = 'input[name="ppw-instrumentRowSelection"]'
+    const visible = el => el.checkVisibility({opacityProperty: true, visibilityProperty: true}) && el.getClientRects().length
+    const all = (key, root = document) => [...root.querySelectorAll(selectors[key])].filter(visible)
     const one = (key, root) => {
         const matches = all(key, root)
         check(matches.length <= 1)
@@ -75,6 +81,20 @@
         check(text(count) === '0')
         return one('empty') ? 'ok' : ''
     }
+    if (step === 'remove') {
+        const rows = [...document.querySelectorAll('#sc-active-cart .sc-list-item[data-asin]')]
+            .filter(el => el.dataset.asin === asin && visible(el))
+        if (!rows.length) return 'ok'
+        check(rows.length === 1)
+        const button = [...rows[0].querySelectorAll('input[type="submit"]')]
+            .filter(el => el.name.startsWith('submit.delete') && el.value === 'Delete' && visible(el))
+        if (!button.length) return 'ok'
+        check(button.length === 1)
+        if (sessionStorage.cartRowRemoved) return ''
+        sessionStorage.cartRowRemoved = '1'
+        click(button[0])
+        return ''
+    }
     if (step === 'add') {
         check(!document.querySelector('#gestalt-popover-button-announce')?.checkVisibility())
         const button = one('add')
@@ -99,7 +119,7 @@
         return click(button)
     }
 
-    if (step === 'address' && location.pathname.startsWith('/checkout/byg/')) {
+    if (step === addressStep && location.pathname.startsWith('/checkout/byg/')) {
         const skip = document.querySelector('a[name="checkout-byg-ptc-button"]')
         if (!skip || window.offersSkipped) return ''
         check(new URL(skip.href).origin === origin)
@@ -128,24 +148,24 @@
     }
     const paymentChoice = () => {
         const {brand,digits} = network()
-        const choices = [...document.querySelectorAll('input[name="ppw-instrumentRowSelection"]')]
+        const choices = [...document.querySelectorAll(paymentInstrument)]
         const matching = choices.filter(c => text(c.closest('label')).endsWith(digits))
         check(matching.length === 1)
         const choice = matching[0]
         check(choice.checkVisibility() && text(choice.closest('label')).toLowerCase() === brand+' ending in '+digits)
         return choice
     }
-    if (canadianCheckout && step.startsWith('address')) {
-        if (step === 'address' || step === 'addressVerify') {
+    if (canadianCheckout && step.startsWith(addressStep)) {
+        if (step === addressStep || step === addressVerify) {
             if (!one('destination')) {
-                return step === 'address' && location.pathname.endsWith('/address') ? 'edit' : ''
+                return step === addressStep && location.pathname.endsWith('/address') ? edit : ''
             }
             if (addressMatches()) return 'ok'
-            if (step === 'addressVerify') return ''
-            const edit = document.querySelector('#checkout-delivery-address-panel a.expand-panel-button')
-            check(text(edit) === 'Change')
-            click(edit)
-            return 'edit'
+            if (step === addressVerify) return ''
+            const change = document.querySelector('#checkout-delivery-address-panel a.expand-panel-button')
+            check(text(change) === 'Change')
+            click(change)
+            return edit
         }
         if (!location.pathname.endsWith('/address')) return ''
         const expand = document.querySelector('#sasp-tango-non-mobile-address-book-expander a.a-expander-header[aria-expanded=false]')
@@ -170,23 +190,23 @@
             return click(button.querySelector('input[type=submit]'))
         }
     }
-    if (canadianCheckout && step.startsWith('card')) {
-        if (step === 'cardVerify' || step === 'card') {
+    if (canadianCheckout && step.startsWith(cardStep)) {
+        if (step === cardVerify || step === cardStep) {
             if (one('selectedCard')) {
                 if (cardMatches()) return 'ok'
-                if (step === 'cardVerify') {
+                if (step === cardVerify) {
                     check(!location.pathname.endsWith('/spc'))
                     return ''
                 }
-                const edit = document.querySelector('#checkout-payment-option-panel .expand-panel-button')
-                check(text(edit) === 'Change')
-                click(edit)
-                return 'edit'
+                const change = document.querySelector('#checkout-payment-option-panel .expand-panel-button')
+                check(text(change) === 'Change')
+                click(change)
+                return edit
             }
-            if (step === 'cardVerify') return ''
-            return document.querySelector('input[name="ppw-instrumentRowSelection"]') ? 'edit' : ''
+            if (step === cardVerify) return ''
+            return document.querySelector(paymentInstrument) ? edit : ''
         }
-        if (!location.pathname.endsWith('/pay') || !document.querySelector('input[name="ppw-instrumentRowSelection"]')) return ''
+        if (!location.pathname.endsWith('/pay') || !document.querySelector(paymentInstrument)) return ''
         check(addressMatches())
         const choice = paymentChoice()
         if (step === 'cardChoose') return choice.checked ? 'ok' : click(choice)
@@ -197,14 +217,14 @@
             return click(button.querySelector('input[type=submit]'))
         }
     }
-    for (const field of ['address','card']) {
-        if (step === field || step === field+'Verify') {
+    for (const field of [addressStep, cardStep]) {
+        if (step === field || step === field + 'Verify') {
             const current = one(field)
             if (!current) return ''
             if (text(current) === pair[field]) return 'ok'
             if (step !== field) return ''
             click(one(field+'Edit'))
-            return 'edit'
+            return edit
         }
         if (step === field+'Choose') {
             const options = all(field+'Option')
@@ -240,8 +260,8 @@
             check(!document.querySelector('input[type=checkbox]:checked'))
         } else {
             const payment = one('payment')
-            const card = one('card')
-            check(payment.contains(card) && text(one('address')) === pair.address && text(card) === pair.card)
+            const card = one(cardStep)
+            check(payment.contains(card) && text(one(addressStep)) === pair.address && text(card) === pair.card)
             extra = text(payment).replace(pair.card, '')
             check(!/visa|master\s*card|amex|american express|ending|debit|\d{4}/i.test(extra))
             item = one('items')

@@ -2,6 +2,7 @@ package amazon
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -35,6 +36,125 @@ const fixture = `<!doctype html>
 <div data-component="shippingAddress"><ul class="a-unordered-list"><li>Alex 32 Main</li></ul></div>
 <div data-component="viewPaymentPlanSummaryWidget"><div class="a-section">Visa 1234</div></div>
 <div data-component="shipmentStatus"><h4 class="od-status-message">Out for delivery today</h4><div class="od-status-message"></div></div>`
+
+const (
+	cartFilled = `<!doctype html><span id="nav-cart-count">1</span><div id="sc-active-cart">` +
+		`<div class="sc-list-item" data-asin="B000ABC123" data-quantity="1">` +
+		`<form method="post" action="/delete"><input type="submit" name="submit.delete.0" value="Delete"></form>` +
+		`<form method="post" action="/save"><input type="submit" name="submit.save.0" value="Save for later"></form>` +
+		`</div></div><div id="sc-saved-cart"><div class="sc-list-item" data-asin="B000ABC123">Saved</div></div>`
+	cartPending = `<!doctype html><span id="nav-cart-count">1</span><div id="sc-active-cart">` +
+		`<div class="sc-list-item" data-asin="B000ABC123" data-quantity="1">` +
+		`<form onsubmit="event.preventDefault();var r=this.parentElement;var x=new XMLHttpRequest();x.open('POST','/delete',false);x.send();this.remove();var s=document.createElement('span');s.textContent='was removed';r.append(s);var i=document.createElement('input');i.type='submit';i.name='submit.delete.0';i.value='Delete';i.style.display='none';r.append(i)">` +
+		`<input type="submit" name="submit.delete.0" value="Delete"></form></div></div>` +
+		`<div id="sc-saved-cart"><div class="sc-list-item" data-asin="B000ABC123">Saved</div></div>`
+	cartEmpty = `<!doctype html><span id="nav-cart-count">0</span><div id="sc-active-cart">` +
+		`<h1 class="sc-empty-cart-header">Empty</h1>` +
+		`<div class="sc-list-item" data-asin="B000ABC123" style="display:none"></div></div>` +
+		`<div id="sc-saved-cart"><div class="sc-list-item" data-asin="B000ABC123">Saved</div></div>`
+	cartRemoved = `<!doctype html><span id="nav-cart-count">0</span><div id="sc-active-cart">` +
+		`<h1 class="sc-empty-cart-header">Empty</h1>` +
+		`<div class="sc-list-item" data-asin="B000ABC123">was removed` +
+		`<input type="submit" name="submit.delete.0" value="Delete" style="display:none"></div></div>`
+	customProduct = `<!doctype html><span id="nav-cart-count">0</span>` +
+		`<input id="ASIN" type="hidden" value="B000ABC123">` +
+		`<button id="gestalt-popover-button-announce" onclick="document.getElementById('gc-iframe').src='/customization/form'">Customize now</button>` +
+		`<iframe id="gc-iframe" width="400" height="400"></iframe>`
+	customForm = `<!doctype html><div class="gc-component gc-TextInputComponent">` +
+		`<span class="gc-component-label">Message</span><input type="text" maxlength="20">` +
+		`<button role="combobox">Quantity: 1</button>` +
+		`<button data-testid="gc-add-to-cart-button" onclick="var x=new XMLHttpRequest();x.open('POST','/add',false);x.send();document.querySelector=()=>{throw Error('added')}">Add to cart</button>` +
+		`</div>`
+)
+
+type cartSite struct {
+	added, deleted, occupied atomic.Bool
+	deletes, saves, reloads  atomic.Int32
+	submits                  atomic.Int32
+	cancel                   func()
+	brokenDelete             bool
+	removedRow               bool
+	racyDelete               bool
+	staleDelete              bool
+	customize                bool
+	badAddress               bool
+	badConfirmation          bool
+}
+
+func (c *cartSite) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "text/html")
+	page := fixture
+	if c.badAddress {
+		page = strings.Replace(page, `Alex  32 Main`, `Alex  32 Main Unit 2`, 1)
+	}
+	switch r.URL.Path {
+	case "/gp/cart/view.html":
+		if c.deleted.Load() {
+			c.reloads.Add(1)
+		}
+		if c.occupied.Load() || c.added.Load() && !c.deleted.Load() {
+			if c.removedRow {
+				io.WriteString(w, cartPending)
+				return
+			}
+			io.WriteString(w, cartFilled)
+			return
+		}
+		if c.deleted.Load() && c.removedRow {
+			io.WriteString(w, cartRemoved)
+			return
+		}
+		io.WriteString(w, cartEmpty)
+	case "/dp/B000ABC123":
+		if c.customize {
+			io.WriteString(w, customProduct)
+			return
+		}
+		product, _, _ := strings.Cut(page, `<input type="button" name="proceedToRetailCheckout"`)
+		io.WriteString(w, product)
+	case "/customization/form":
+		io.WriteString(w, customForm)
+	case "/add":
+		c.added.Store(true)
+	case "/cart":
+		c.added.Store(true)
+		io.WriteString(w, `<span id="nav-cart-count">1</span><input type="button" name="proceedToRetailCheckout" onclick="location.href='/checkout'">`)
+	case "/checkout":
+		if c.cancel != nil {
+			c.cancel()
+		}
+		io.WriteString(w, page)
+	case "/delete":
+		c.deletes.Add(1)
+		if c.racyDelete || c.brokenDelete {
+			if c.racyDelete {
+				c.deleted.Store(true)
+			}
+			io.WriteString(w, strings.Replace(cartFilled, `</div></div>`,
+				`</div><div class="sc-list-item" data-asin="B000ABC123"><input type="submit" name="submit.delete.1" value="Delete"></div></div>`, 1))
+			return
+		}
+		if c.staleDelete {
+			c.deleted.Store(true)
+			io.WriteString(w, `<!doctype html><span id="nav-cart-count">2</span><div id="sc-active-cart"></div>`)
+			return
+		}
+		c.deleted.Store(true)
+		io.WriteString(w, cartRemoved)
+	case "/save":
+		c.saves.Add(1)
+		io.WriteString(w, cartEmpty)
+	case "/submitted":
+		c.submits.Add(1)
+		if c.badConfirmation {
+			io.WriteString(w, `<div id="order-number">Order # 123</div>`)
+			return
+		}
+		io.WriteString(w, `<div id="order-number">Order # 123-1234567-7654321</div>`)
+	default:
+		io.WriteString(w, page)
+	}
+}
 
 func TestRejectOtherBrowser(t *testing.T) {
 	path, err := exec.LookPath("true")
@@ -109,7 +229,7 @@ func TestHexium(t *testing.T) {
 		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 		defer cancel()
 		err := b.Check(ctx)
-		if err == nil || !strings.Contains(err.Error(), "shared cart contains items") {
+		if !errors.Is(err, errCartOccupied) {
 			t.Fatalf("expected occupied cart, got %v", err)
 		}
 	})
@@ -136,6 +256,163 @@ func TestHexium(t *testing.T) {
 		defer cancel()
 		if err := b.Preview(ctx, pair, Item{ASIN: "B000ABC123"}, 1210); err != nil {
 			t.Fatal(err)
+		}
+	})
+	t.Run("preview removes its item and keeps saved for later", func(t *testing.T) {
+		site := &cartSite{}
+		server := httptest.NewServer(site)
+		defer server.Close()
+		b.origin = server.URL
+		ctx, cancel := context.WithTimeout(t.Context(), 6*time.Second)
+		defer cancel()
+		if err := b.Preview(ctx, pair, Item{ASIN: "B000ABC123"}, 1210); err != nil {
+			t.Fatal(err)
+		}
+		if site.deletes.Load() != 1 || site.saves.Load() != 0 || !site.deleted.Load() {
+			t.Fatalf("want one delete, no save, and a deleted cart; got deletes %d saves %d deleted %v", site.deletes.Load(), site.saves.Load(), site.deleted.Load())
+		}
+	})
+	t.Run("failed checkout step removes its item", func(t *testing.T) {
+		site := &cartSite{badAddress: true}
+		server := httptest.NewServer(site)
+		defer server.Close()
+		b.origin = server.URL
+		ctx, cancel := context.WithTimeout(t.Context(), 6*time.Second)
+		defer cancel()
+		err := b.Preview(ctx, pair, Item{ASIN: "B000ABC123"}, 1210)
+		if !errors.Is(err, errVerification) || errors.Is(err, errCartNotCleared) {
+			t.Fatalf("want errVerification without errCartNotCleared, got %v", err)
+		}
+		if site.deletes.Load() != 1 || !site.deleted.Load() {
+			t.Fatalf("want one delete so the failed checkout leaves the cart empty; got deletes %d deleted %v", site.deletes.Load(), site.deleted.Load())
+		}
+	})
+	t.Run("cancelled caller context still clears cart", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(t.Context(), 6*time.Second)
+		defer cancel()
+		site := &cartSite{cancel: cancel}
+		server := httptest.NewServer(site)
+		defer server.Close()
+		b.origin = server.URL
+		err := b.Preview(ctx, pair, Item{ASIN: "B000ABC123"}, 1210)
+		if err == nil || errors.Is(err, errCartNotCleared) {
+			t.Fatalf("want a cancelled preview failure without errCartNotCleared, got %v", err)
+		}
+		if site.deletes.Load() != 1 || !site.deleted.Load() {
+			t.Fatalf("want one delete so the cancelled preview leaves the cart empty; got deletes %d deleted %v", site.deletes.Load(), site.deleted.Load())
+		}
+	})
+	t.Run("initially occupied cart is left untouched", func(t *testing.T) {
+		site := &cartSite{}
+		site.occupied.Store(true)
+		server := httptest.NewServer(site)
+		defer server.Close()
+		b.origin = server.URL
+		ctx, cancel := context.WithTimeout(t.Context(), 6*time.Second)
+		defer cancel()
+		if err := b.Preview(ctx, pair, Item{ASIN: "B000ABC123"}, 1210); !errors.Is(err, errCartOccupied) {
+			t.Fatalf("want errCartOccupied on an occupied cart, got %v", err)
+		}
+		if site.deletes.Load() != 0 || site.saves.Load() != 0 {
+			t.Fatalf("want no delete or save on an occupied cart; got deletes %d saves %d", site.deletes.Load(), site.saves.Load())
+		}
+	})
+	t.Run("submit attempt skips cleanup", func(t *testing.T) {
+		site := &cartSite{badConfirmation: true}
+		server := httptest.NewServer(site)
+		defer server.Close()
+		b.origin = server.URL
+		ctx, cancel := context.WithTimeout(t.Context(), 6*time.Second)
+		defer cancel()
+		if _, err := b.Place(ctx, pair, Item{ASIN: "B000ABC123"}, 1210); err == nil {
+			t.Fatal("expected confirmation failure")
+		}
+		if site.submits.Load() != 1 {
+			t.Fatalf("want exactly one submit attempt, got %d", site.submits.Load())
+		}
+		if site.deletes.Load() != 0 || site.deleted.Load() {
+			t.Fatalf("want no delete after a submit attempt; got deletes %d deleted %v", site.deletes.Load(), site.deleted.Load())
+		}
+	})
+	t.Run("deleted row with hidden delete input still clears", func(t *testing.T) {
+		site := &cartSite{removedRow: true}
+		server := httptest.NewServer(site)
+		defer server.Close()
+		b.origin = server.URL
+		ctx, cancel := context.WithTimeout(t.Context(), 6*time.Second)
+		defer cancel()
+		if err := b.Preview(ctx, pair, Item{ASIN: "B000ABC123"}, 1210); err != nil {
+			t.Fatal(err)
+		}
+		if site.deletes.Load() != 1 || site.reloads.Load() != 1 || site.saves.Load() != 0 || !site.deleted.Load() {
+			t.Fatalf("want one delete with one reload and no save; got deletes %d reloads %d saves %d deleted %v", site.deletes.Load(), site.reloads.Load(), site.saves.Load(), site.deleted.Load())
+		}
+	})
+	t.Run("delete navigation race still clears", func(t *testing.T) {
+		site := &cartSite{racyDelete: true}
+		server := httptest.NewServer(site)
+		defer server.Close()
+		b.origin = server.URL
+		ctx, cancel := context.WithTimeout(t.Context(), 6*time.Second)
+		defer cancel()
+		if err := b.Preview(ctx, pair, Item{ASIN: "B000ABC123"}, 1210); err != nil {
+			t.Fatal(err)
+		}
+		if site.deletes.Load() != 1 || !site.deleted.Load() {
+			t.Fatalf("want one delete that empties the cart despite the navigation race; got deletes %d deleted %v", site.deletes.Load(), site.deleted.Load())
+		}
+	})
+	t.Run("stale cart after delete reloads to empty", func(t *testing.T) {
+		site := &cartSite{staleDelete: true}
+		server := httptest.NewServer(site)
+		defer server.Close()
+		b.origin = server.URL
+		ctx, cancel := context.WithTimeout(t.Context(), 6*time.Second)
+		defer cancel()
+		if err := b.Preview(ctx, pair, Item{ASIN: "B000ABC123"}, 1210); err != nil {
+			t.Fatal(err)
+		}
+		if site.deletes.Load() != 1 || !site.deleted.Load() {
+			t.Fatalf("want one delete that empties the stale cart; got deletes %d deleted %v", site.deletes.Load(), site.deleted.Load())
+		}
+	})
+	t.Run("cleanup failure is reported", func(t *testing.T) {
+		site := &cartSite{brokenDelete: true}
+		server := httptest.NewServer(site)
+		defer server.Close()
+		b.origin = server.URL
+		ctx, cancel := context.WithTimeout(t.Context(), 6*time.Second)
+		defer cancel()
+		err := b.Preview(ctx, pair, Item{ASIN: "B000ABC123"}, 1210)
+		if !errors.Is(err, errCartNotCleared) || site.deletes.Load() != 1 {
+			t.Fatalf("want errCartNotCleared after one delete, got deletes %d error %v", site.deletes.Load(), err)
+		}
+	})
+	t.Run("checkout and cleanup failures are both kept", func(t *testing.T) {
+		site := &cartSite{badAddress: true, brokenDelete: true}
+		server := httptest.NewServer(site)
+		defer server.Close()
+		b.origin = server.URL
+		ctx, cancel := context.WithTimeout(t.Context(), 6*time.Second)
+		defer cancel()
+		err := b.Preview(ctx, pair, Item{ASIN: "B000ABC123"}, 1210)
+		if !errors.Is(err, errVerification) || !errors.Is(err, errCartNotCleared) || site.deletes.Load() != 1 {
+			t.Fatalf("want errVerification and errCartNotCleared after one delete, got deletes %d error %v", site.deletes.Load(), err)
+		}
+	})
+	t.Run("configure failure after add still clears", func(t *testing.T) {
+		site := &cartSite{customize: true}
+		server := httptest.NewServer(site)
+		defer server.Close()
+		b.origin = server.URL
+		ctx, cancel := context.WithTimeout(t.Context(), 6*time.Second)
+		defer cancel()
+		err := b.Preview(ctx, pair, Item{ASIN: "B000ABC123", Customization: map[string]string{"Message": "Sample"}, AcceptTerms: true}, 1210)
+		if !errors.Is(err, errConfigureVerification) || errors.Is(err, errCartNotCleared) {
+			t.Fatalf("want errConfigureVerification without errCartNotCleared, got %v", err)
+		}
+		if site.deletes.Load() != 1 || !site.deleted.Load() {
+			t.Fatalf("want one delete so the configure failure leaves the cart empty; got deletes %d deleted %v", site.deletes.Load(), site.deleted.Load())
 		}
 	})
 	for _, tc := range []struct {

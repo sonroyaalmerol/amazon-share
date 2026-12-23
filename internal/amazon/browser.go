@@ -126,18 +126,18 @@ func (b *Browser) Login(ctx context.Context) error {
 }
 
 func (b *Browser) Cart(ctx context.Context) error {
-	_, err := b.client.Context(ctx).Page(proto.TargetCreateTarget{URL: b.origin + "/gp/cart/view.html"})
+	_, err := b.client.Context(ctx).Page(proto.TargetCreateTarget{URL: b.origin + cartPath})
 	return err
 }
 
 func (b *Browser) Check(ctx context.Context) error {
-	p, err := b.client.Context(ctx).Page(proto.TargetCreateTarget{URL: b.origin + "/gp/cart/view.html"})
+	p, err := b.client.Context(ctx).Page(proto.TargetCreateTarget{URL: b.origin + cartPath})
 	if err != nil {
 		return errors.New("could not load Amazon.ca cart")
 	}
 	s := session{page: p, browser: b}
 	defer s.close()
-	_, cartErr := s.step("empty")
+	_, cartErr := s.step(emptyStep)
 	if err = p.Navigate(b.origin + "/gp/your-account/order-history"); err != nil {
 		return errors.New("could not open order history")
 	}
@@ -176,7 +176,7 @@ func (s session) close() {
 }
 
 func (s session) step(name string) (string, error) {
-	ctx, cancel := context.WithTimeout(s.page.GetContext(), 15*time.Second)
+	ctx, cancel := context.WithTimeout(s.page.GetContext(), stepTimeout)
 	defer cancel()
 	p := s.page.Context(ctx)
 	for {
@@ -187,11 +187,11 @@ func (s session) step(name string) (string, error) {
 		result, err := p.Evaluate(rod.Eval(script, name, s.browser.origin, s.browser.selectors, s.pair, s.asin, s.maxCents, s.order, s.browser.allowCanadianDollarSign, s.customization).This(doc))
 		_ = p.Release(doc)
 		if err != nil {
-			return "", fmt.Errorf("failed %s verification", name)
+			return "", fmt.Errorf("failed %s %w", name, errVerification)
 		}
 		if value := result.Value.Str(); value != "" {
 			if value == "occupied" {
-				return "", errors.New("shared cart contains items")
+				return "", errCartOccupied
 			}
 			return value, nil
 		}
@@ -203,8 +203,49 @@ func (s session) step(name string) (string, error) {
 	}
 }
 
-var orderID = regexp.MustCompile(`^[0-9]{3}-[0-9]{7}-[0-9]{7}$`)
-var productID = regexp.MustCompile(`^[A-Z0-9]{10}$`)
+const (
+	stepTimeout    = 15 * time.Second
+	cleanupTimeout = 3 * stepTimeout
+	cartPath       = "/gp/cart/view.html"
+	emptyStep      = "empty"
+	addressStep    = "address"
+	cardStep       = "card"
+	editAction     = "edit"
+)
+
+func (s session) clearCart(ctx context.Context) error {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cleanupTimeout)
+	defer cancel()
+	s.page = s.page.Context(ctx)
+	if err := s.page.Navigate(s.browser.origin + cartPath); err != nil {
+		return err
+	}
+	if _, err := s.step("remove"); err == nil {
+		if _, err = s.step(emptyStep); err == nil {
+			return nil
+		}
+	}
+	if err := s.page.Navigate(s.browser.origin + cartPath); err != nil {
+		return err
+	}
+	_, err := s.step(emptyStep)
+	return err
+}
+
+func (s session) releaseCart(ctx context.Context, err error) error {
+	if cleanupErr := s.clearCart(ctx); cleanupErr != nil {
+		return errors.Join(err, fmt.Errorf("%w %s: %w", errCartNotCleared, s.asin, cleanupErr))
+	}
+	return err
+}
+
+var (
+	orderID           = regexp.MustCompile(`^[0-9]{3}-[0-9]{7}-[0-9]{7}$`)
+	productID         = regexp.MustCompile(`^[A-Z0-9]{10}$`)
+	errCartOccupied   = errors.New("shared cart contains items")
+	errCartNotCleared = errors.New("shared cart still holds item")
+	errVerification   = errors.New("verification")
+)
 
 func (b *Browser) Place(ctx context.Context, pair Pair, item Item, maxCents int) (string, error) {
 	return b.checkout(ctx, pair, item, maxCents, true)
@@ -219,46 +260,58 @@ func (b *Browser) checkout(ctx context.Context, pair Pair, item Item, maxCents i
 	if !item.Valid() || maxCents < 1 || pair.Address == "" || pair.Card == "" {
 		return "", errors.New("invalid order parameters")
 	}
-	p, err := b.client.Context(ctx).Page(proto.TargetCreateTarget{URL: b.origin + "/gp/cart/view.html"})
+	p, err := b.client.Context(ctx).Page(proto.TargetCreateTarget{URL: b.origin + cartPath})
 	if err != nil {
 		return "", err
 	}
 	s := session{page: p, browser: b, pair: pair, asin: item.ASIN, maxCents: maxCents, customization: item.Customization}
 	defer s.close()
-	if _, err = s.step("empty"); err != nil {
+	if _, err = s.step(emptyStep); err != nil {
 		return "", err
 	}
-	if err = p.Navigate(b.origin + "/dp/" + item.ASIN); err != nil {
+	if err = s.page.Navigate(b.origin + "/dp/" + item.ASIN); err != nil {
 		return "", err
 	}
+	if err = s.place(item); err != nil {
+		return "", s.releaseCart(ctx, err)
+	}
+	if purchase {
+		return s.submit()
+	}
+	return "", s.releaseCart(ctx, nil)
+}
+
+func (s session) place(item Item) error {
 	if item.AcceptTerms || len(item.Variant) > 0 {
-		if _, err = s.configure(item, true); err != nil {
-			return "", err
+		if _, err := s.configure(item, true); err != nil {
+			return err
 		}
 	}
 	if item.AcceptTerms {
-		if err = p.Navigate(b.origin + "/gp/cart/view.html"); err != nil {
-			return "", err
+		if err := s.page.Navigate(s.browser.origin + cartPath); err != nil {
+			return err
 		}
-	} else if _, err = s.step("add"); err != nil {
-		return "", err
+	} else if _, err := s.step("add"); err != nil {
+		return err
 	}
-	for _, step := range []string{"checkout", "address", "card"} {
+	for _, step := range []string{"checkout", addressStep, cardStep} {
 		action, err := s.step(step)
 		if err != nil {
-			return "", err
+			return err
 		}
-		if action == "edit" {
+		if action == editAction {
 			for _, suffix := range []string{"Choose", "Apply", "Verify"} {
 				if _, err := s.step(step + suffix); err != nil {
-					return "", err
+					return err
 				}
 			}
 		}
 	}
-	if !purchase {
-		return s.step("preview")
-	}
+	_, err := s.step("preview")
+	return err
+}
+
+func (s session) submit() (string, error) {
 	if _, err := s.step("submit"); err != nil {
 		return "", err
 	}
