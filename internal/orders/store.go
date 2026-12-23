@@ -1,0 +1,226 @@
+package orders
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/binary"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"regexp"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/sonroyaalmerol/amazon-share/internal/amazon"
+	bolt "go.etcd.io/bbolt"
+)
+
+type Shop interface {
+	Place(context.Context, amazon.Pair, amazon.Item, int) (string, error)
+	Status(context.Context, amazon.Pair, string) (string, error)
+}
+
+type Member struct {
+	Pair     amazon.Pair `json:"pair"`
+	Token    string      `json:"token"`
+	MaxCents int         `json:"max_cents"`
+}
+
+type account struct {
+	key   []byte
+	pair  amazon.Pair
+	limit int
+}
+
+type Server struct {
+	Catalog     func(context.Context, amazon.Item) (amazon.Product, error)
+	catalogLock sync.Mutex
+	db          *bolt.DB
+	shop        Shop
+	live        bool
+	accounts    map[[32]byte]account
+	wake        chan struct{}
+	worker      sync.Mutex
+	now         func() time.Time
+	routes      *http.ServeMux
+}
+
+type requestBody struct {
+	amazon.Item
+	MaxCents int `json:"max_cents"`
+}
+type order struct {
+	ID string `json:"id"`
+	requestBody
+	Status  string    `json:"status"`
+	Created time.Time `json:"created_at"`
+	Updated time.Time `json:"updated_at"`
+}
+type record struct {
+	Order    order
+	AmazonID string
+}
+type event struct {
+	Cursor uint64 `json:"cursor"`
+	Order  order  `json:"order"`
+}
+
+const (
+	pending   = "pending"
+	queued    = "queued"
+	placing   = "placing"
+	review    = "review"
+	expired   = "expired"
+	ordered   = "ordered"
+	cancelled = "cancelled"
+	delivered = "delivered"
+	lifetime  = 15 * time.Minute
+)
+
+var (
+	records      = []byte("orders")
+	keys         = []byte("keys")
+	events       = []byte("events")
+	purchases    = []byte("purchases")
+	missing      = errors.New("order not found")
+	conflict     = errors.New("order conflict")
+	cardPattern  = regexp.MustCompile(`^[^0-9]*[A-Za-z][^0-9]*[0-9]{4}$`)
+	tokenPattern = regexp.MustCompile(`^[!-~]{32,256}$`)
+)
+
+func (m Member) Validated() (Member, error) {
+	m.Pair.Address = strings.Join(strings.Fields(m.Pair.Address), " ")
+	m.Pair.Card = strings.Join(strings.Fields(m.Pair.Card), " ")
+	if m.Pair.Address == "" || !cardPattern.MatchString(m.Pair.Card) || !tokenPattern.MatchString(m.Token) || m.MaxCents <= 0 || m.MaxCents > 1<<53-1 {
+		return Member{}, errors.New("member requires an address, masked card with issuer and last four digits, 32-256 character token and positive safe limit")
+	}
+	return m, nil
+}
+
+func validate(members []Member) (map[[32]byte]account, error) {
+	if len(members) == 0 {
+		return nil, errors.New("configure at least one member")
+	}
+	accounts := make(map[[32]byte]account)
+	seen := make(map[amazon.Pair]bool)
+	for _, m := range members {
+		m, err := m.Validated()
+		if err != nil {
+			return nil, err
+		}
+		p := m.Pair
+		token := sha256.Sum256([]byte(m.Token))
+		if _, ok := accounts[token]; ok || seen[p] {
+			return nil, errors.New("duplicate member token or address/card pair")
+		}
+		seen[p] = true
+		data, err := json.Marshal(p)
+		if err != nil {
+			return nil, err
+		}
+		key := sha256.Sum256(data)
+		accounts[token] = account{key[:], p, m.MaxCents}
+	}
+	return accounts, nil
+}
+
+func Open(path string, members []Member, shop Shop, live bool) (*Server, error) {
+	accounts, err := validate(members)
+	if err != nil {
+		return nil, err
+	}
+	if live && shop == nil {
+		return nil, errors.New("live checkout needs a browser")
+	}
+	db, err := bolt.Open(path, 0600, &bolt.Options{Timeout: time.Second})
+	if err != nil {
+		return nil, err
+	}
+	s := &Server{db: db, shop: shop, live: live, accounts: accounts, wake: make(chan struct{}, 1), now: time.Now}
+	if err = db.Update(s.initialize); err != nil {
+		return nil, errors.Join(err, db.Close())
+	}
+	s.routes = s.router()
+	return s, nil
+}
+
+func (s *Server) Close() error { return s.db.Close() }
+
+func (s *Server) initialize(tx *bolt.Tx) error {
+	if _, err := tx.CreateBucketIfNotExists(purchases); err != nil {
+		return err
+	}
+	for _, a := range s.accounts {
+		b, err := tx.CreateBucketIfNotExists(a.key)
+		if err != nil {
+			return err
+		}
+		for _, name := range [][]byte{records, keys, events} {
+			if _, err := b.CreateBucketIfNotExists(name); err != nil {
+				return err
+			}
+		}
+		list, err := all(b)
+		if err != nil {
+			return err
+		}
+		for _, r := range list {
+			if r.Order.Status == placing {
+				if err := s.save(b, &r, review); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	return nil
+}
+
+func get(b *bolt.Bucket, id string) (record, error) {
+	var r record
+	v := b.Bucket(records).Get([]byte(id))
+	if v == nil {
+		return r, missing
+	}
+	err := json.Unmarshal(v, &r)
+	return r, err
+}
+
+func all(b *bolt.Bucket) ([]record, error) {
+	var list []record
+	err := b.Bucket(records).ForEach(func(_, v []byte) error {
+		var r record
+		if err := json.Unmarshal(v, &r); err != nil {
+			return err
+		}
+		list = append(list, r)
+		return nil
+	})
+	return list, err
+}
+
+func (s *Server) save(b *bolt.Bucket, r *record, status string) error {
+	r.Order.Status = status
+	r.Order.Updated = s.now().UTC()
+	v, err := json.Marshal(r)
+	if err != nil {
+		return err
+	}
+	if err = b.Bucket(records).Put([]byte(r.Order.ID), v); err != nil {
+		return err
+	}
+	stream := b.Bucket(events)
+	seq, err := stream.NextSequence()
+	if err != nil {
+		return err
+	}
+	body, err := json.Marshal(event{seq, r.Order})
+	if err != nil {
+		return err
+	}
+	return stream.Put(binary.BigEndian.AppendUint64(nil, seq), body)
+}
+
+func (s *Server) stale(a account, o order) bool {
+	return !s.now().Before(o.Created.Add(lifetime)) || o.MaxCents > a.limit
+}

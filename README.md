@@ -1,0 +1,70 @@
+# Amazon Share
+
+A private Go 1.27 HTTP service for one household's Amazon.ca account. A future bot can create and confirm a single-item order, read its status and poll a durable feed of changes. The account owner signs in through Hexium. The bot never receives a browser session, saved payment credentials, a list of addresses or Amazon order numbers.
+
+**Live purchasing is off by default.** The browser adapter uses the retail website. Its selectors are provisional and tested with local pages. Amazon may change checkout, require interaction or reject automation. Check the terms for your account before enabling it. Use a dedicated operating system account on a trusted host. Anyone able to control the browser profile can access the shared account directly.
+
+## Start locally
+
+From the project root on Linux with Go 1.27 installed, run
+
+```sh
+go build -o amazon-share ./cmd/amazon-share
+install -m 600 config.example.json config.json
+./amazon-share token
+```
+
+Copy the generated token into the private config in place of `CHANGE_ME`. Generate a fresh token for each additional entry in `members`. Treat each token as permission to spend. Never put tokens in chat messages. Use the full visible shipping label, including recipient and unit, and the **masked** card label ending in four digits. Never enter a card number, CVV or Amazon password in the config. Set `max_cents` to a per-order CAD limit including taxes and shipping. There is no cumulative budget.
+
+Run `./amazon-share serve`. The default listener is `127.0.0.1:8787`. Only numeric loopback addresses are accepted. Keep the bot on the same host or use an authenticated encrypted tunnel. Pass `-config /private/path/config.json` before the command to use another file. Relative profile paths and `state/orders.db` resolve beside the config. Protect the entire directory, including backups. The database holds purchase history in plaintext.
+
+Each token maps to exactly one address and card pair. Copy both labels from an existing order's details. The two labels together identify the history, with whitespace normalized. A token rotation preserves history. A change to either label creates a different history. Reassigning a pair grants its past history. Do not reuse pairs between people or use indistinguishable saved cards. The site may show only a card brand and suffix. The server cannot tell two cards apart if Amazon displays them identically.
+
+## Bot contract
+
+Map an authenticated chat identity to its token on the bot's backend. Choose the token from that mapping for every request. Do not let chat text choose the token, shipping details or payment method. Send updates only to the corresponding private conversation. The API trusts whoever presents the token.
+
+Set `TOKEN` privately in the client environment. This example creates a draft with a CAD 40.00 limit.
+
+```sh
+base=http://127.0.0.1:8787/v1
+curl -sS -H "Authorization: Bearer $TOKEN" \
+  -H 'Content-Type: application/json' -H 'Idempotency-Key: message-517' \
+  -d '{"asin":"B012345678","max_cents":4000}' "$base/orders"
+curl -sS -H "Authorization: Bearer $TOKEN" "$base/events?after=0"
+```
+
+| Request | Result |
+| --- | --- |
+| `POST /v1/orders` | Creates a pending order (201). Repeating the same key and payload returns the existing record (200). A different payload for that key conflicts (409). |
+| `POST /v1/orders/{id}/confirm` | Empty body. Authorizes a real purchase in live mode (202). Replays return the current record. Disabled mode returns 403. |
+| `GET /v1/orders` | Returns `{"orders":[...]}` for this pair, newest first. |
+| `GET /v1/orders/{id}` | Returns one order. Unknown and other pairs' IDs both return 404. |
+| `GET /v1/events?after=0` | Returns `{"events":[{"cursor":1,"order":{...}}]}` with up to 100 changes after the supplied cursor. |
+
+Orders have `id`, `asin`, `max_cents`, `status`, `created_at` and `updated_at`. Use a stable idempotency key for each intended purchase, with 1 to 128 ASCII letters, digits or `._:-`. Retry a lost response with the same key. Use the ten-character uppercase ASIN of the exact variant. Quantity is one. There is no seller filter or price quote. Show the item link and maximum to the person and get explicit confirmation before calling the confirm endpoint. The bot holds the authority to do both steps.
+
+Poll the event feed separately per pair. Start at zero, deliver changes in order and persist the last processed cursor after delivery. Deduplicate by pair and cursor across retries. The server does not contact messaging platforms. It tracks purchases it placed or reconciled, with no general access to the account's order history.
+
+## Connect Amazon.ca
+
+1. Install [Hexium](internal/amazon/README.md). Stop the server before using owner commands. Run `./amazon-share login` on a graphical desktop as the same OS user that will run the service. Sign in manually, including MFA. Press Enter in the terminal once signed in. Run `./amazon-share check` to verify that the cart is empty and the saved session works headlessly. This reads Amazon.ca without submitting changes.
+2. Run `./amazon-share cart` to review the shared cart in Hexium. Move any existing items to Saved for Later before testing. Press Enter in the terminal to close Hexium. Prevent concurrent account use during checkout. Check saved labels and turn off backup payment methods and automatic application of credits. The browser can verify the displayed selection only. It cannot control later payment substitutions, redirects of shipments or manual edits on Amazon.
+3. With `live` still false, run `./amazon-share preview 1 YOUR_ASIN` using a real ASIN. The number is the member's position starting at one. This changes the cart and may change checkout preferences. It runs the checkout checks and stops before submitting. Inspect and clear the cart afterward. Repeat per pair. See the [browser setup and limitations](internal/amazon/README.md).
+4. Run `./amazon-share verify 1 AMAZON_ORDER_ID` with a known order for that member to test tracking. This reads order details without importing them. Test the same order against a different member and check that verification fails.
+5. Only after checking the results, set `live` to true and restart `./amazon-share serve`. A confirmed request can now spend real money. Never share the browser profile with another process. If sign-in expires, stop the server and repeat login.
+
+## Recovery
+
+The worker serializes browser access. Unsubmitted requests expire after 15 minutes. A confirmed order progresses through `queued` and `placing`. Tracking states include `ordered`, `arriving`, `shipped`, `out_for_delivery`, `delayed`, `delivered` and `cancelled`. Live tracking polls about every 15 minutes. Treat status as the last verified observation.
+
+If checkout fails or the process dies during submission, the order enters `review`. **Do not create a replacement order yet.** Stop the service, inspect the shared cart and Amazon order history, and verify the item, recipient, card, amount and time. Clear any leftover item. Use exactly one of these owner commands, then restart.
+
+- If purchased, run `./amazon-share reconcile LOCAL_ID AMAZON_ORDER_ID`. The service checks the saved pair on the Amazon order page. The owner must verify the item matches.
+- Only after ruling out a purchase, run `./amazon-share reconcile LOCAL_ID none`. This closes the local request. It cannot cancel an Amazon purchase.
+
+Back up the config and database while stopped. Restoring stale state can lose idempotency records. Check for outstanding purchases before restarting with restored state.
+
+## Verification
+
+Run `go vet ./...` and `go test -race -cover ./...`. Install Hexium to include the browser tests. Tests use temporary profiles and local fixtures. They do not validate current Amazon.ca markup or place a real order.

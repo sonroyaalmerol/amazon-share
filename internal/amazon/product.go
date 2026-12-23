@@ -1,0 +1,117 @@
+package amazon
+
+import (
+	"context"
+	_ "embed"
+	"encoding/json"
+	"errors"
+	"maps"
+	"os"
+	"strings"
+	"time"
+	"unicode"
+
+	"github.com/go-rod/rod"
+	"github.com/go-rod/rod/lib/proto"
+)
+
+//go:embed product.js
+var productScript string
+
+type Item struct {
+	ASIN          string            `json:"asin"`
+	Variant       map[string]string `json:"variant,omitempty"`
+	Customization map[string]string `json:"customization,omitempty"`
+	AcceptTerms   bool              `json:"accept_customization_terms,omitempty"`
+}
+
+func (i Item) Valid() bool {
+	if !productID.MatchString(i.ASIN) || len(i.Customization) > 32 || len(i.Variant) > 16 || (len(i.Customization) > 0 && !i.AcceptTerms) {
+		return false
+	}
+	for _, group := range []map[string]string{i.Variant, i.Customization} {
+		for k, v := range group {
+			for _, s := range []string{k, v} {
+				if s == "" || len(s) > 512 || s != strings.TrimSpace(s) || strings.IndexFunc(s, unicode.IsControl) >= 0 || strings.ContainsRune(s, unicode.ReplacementChar) {
+					return false
+				}
+			}
+		}
+	}
+	return true
+}
+
+func (i Item) Equal(other Item) bool {
+	return i.ASIN == other.ASIN && i.AcceptTerms == other.AcceptTerms && maps.Equal(i.Variant, other.Variant) && maps.Equal(i.Customization, other.Customization)
+}
+
+type Product struct {
+	ASIN         string                       `json:"asin"`
+	Title        string                       `json:"title"`
+	Variants     map[string]map[string]string `json:"variants,omitempty"`
+	Customizable bool                         `json:"customizable"`
+	Fields       []Field                      `json:"fields,omitempty"`
+	Ready        bool                         `json:"ready"`
+	Unsupported  string                       `json:"unsupported,omitempty"`
+}
+
+type Field struct {
+	Label     string   `json:"label"`
+	Type      string   `json:"type"`
+	Required  bool     `json:"required"`
+	Values    []string `json:"values,omitempty"`
+	Selected  string   `json:"selected,omitempty"`
+	MaxLength int      `json:"max_length,omitempty"`
+}
+
+func Discover(ctx context.Context, binary string, item Item) (Product, error) {
+	if !item.Valid() {
+		return Product{}, errors.New("invalid item")
+	}
+	dir, err := os.MkdirTemp("", "amazon-share-catalog-")
+	if err != nil {
+		return Product{}, err
+	}
+	defer os.RemoveAll(dir)
+	b, err := Open(Config{Profile: dir, Binary: binary}, false)
+	if err != nil {
+		return Product{}, err
+	}
+	defer b.Close()
+	p, err := b.client.Context(ctx).Page(proto.TargetCreateTarget{URL: b.origin + "/dp/" + item.ASIN})
+	if err != nil {
+		return Product{}, errors.New("product page unavailable")
+	}
+	s := session{browser: b, page: p, asin: item.ASIN}
+	defer s.close()
+	return s.configure(item, false)
+}
+
+func (s session) configure(item Item, add bool) (Product, error) {
+	var product Product
+	ctx, cancel := context.WithTimeout(s.page.GetContext(), 35*time.Second)
+	defer cancel()
+	p := s.page.Context(ctx)
+	if err := p.WaitLoad(); err != nil {
+		return product, errors.New("product load failed")
+	}
+	doc, err := p.Evaluate(rod.Eval("()=>document").ByObject())
+	if err != nil {
+		return product, errors.New("product document unavailable")
+	}
+	defer p.Release(doc)
+	result, err := p.Evaluate(rod.Eval(productScript, s.browser.origin, item, add).This(doc).ByPromise())
+	if err != nil {
+		return product, errors.New("could not verify product or selections")
+	}
+	if err = json.Unmarshal([]byte(result.Value.Str()), &product); err != nil {
+		return Product{}, errors.New("unrecognized product response")
+	}
+	if product.ASIN != item.ASIN || len(item.Variant) > 0 && !maps.Equal(product.Variants[item.ASIN], item.Variant) {
+		return Product{}, errors.New("variant does not match ASIN")
+	}
+	if add && !product.Ready {
+		return product, errors.New("incomplete or unsupported product selection")
+	}
+	return product, nil
+}

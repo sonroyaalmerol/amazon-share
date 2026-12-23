@@ -1,0 +1,19 @@
+{
+  "listen": "127.0.0.1:8787",
+  "live": false,
+  "browser": {
+    "profile": "state/hexium",
+    "allow_canadian_dollar_sign": false,
+    "selectors": {}
+  },
+  "members": [
+    {
+      "token": "CHANGE_ME",
+      "max_cents": 7500,
+      "pair": {
+        "address": "Alex Example 123 Example Street TORONTO, ON M1M 1M1 Canada",
+        "card": "Visa ending in 1234"
+      }
+    }
+  ]
+}

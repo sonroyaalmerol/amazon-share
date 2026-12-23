@@ -1,0 +1,6 @@
+/amazon-share
+/config.json
+/state/
+*.db
+*.test
+coverage.out
