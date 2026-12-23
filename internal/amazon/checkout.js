@@ -248,9 +248,12 @@
         if (canadianCheckout) {
             check(location.pathname.endsWith('/spc') && addressMatches() && cardMatches())
             check(submit.form?.method === 'post' && new URL(submit.form.action).origin === origin)
-            item = one('line')
             const ids = document.querySelectorAll('[data-testid^="Item_asin_"]')
-            check(ids.length === 1 && item.contains(ids[0]) && ids[0].textContent.trim() === asin)
+            if (!ids.length) return ''
+            check(ids.length === 1)
+            item = one('line')
+            if (!item) return ''
+            check(item.contains(ids[0]) && ids[0].textContent.trim() === asin)
             qty = one('unitCount',item)
             const rows = all('totalRow',summary)
             check(rows.length > 0 && rows.every(row=>/^(Items|Shipping & Handling|Estimated GST\/HST|Estimated PST\/RST\/QST|Order Total):$/.test(text(row.previousElementSibling))))
@@ -307,7 +310,8 @@
         const card = one('orderCard')
         if (!shipments.length || !card || !text(card)) return ''
         check(orderNumber(one('orderID')) === order)
-        check(text(one('orderAddress')) === pair.address && text(card) === pair.card)
+        check(text(card) === pair.card)
+        if (pair.address) check(normalizeAddress(text(one('orderAddress'))) === normalizeAddress(pair.address))
         const states = shipments.map(shipmentState)
         check(states.every(value => value === states[0]))
         return states[0]

@@ -323,7 +323,7 @@ func (s session) submit() (string, error) {
 }
 
 func (b *Browser) Status(ctx context.Context, pair Pair, amazonID string) (string, error) {
-	if !orderID.MatchString(amazonID) || pair.Address == "" || pair.Card == "" {
+	if !orderID.MatchString(amazonID) || pair.Card == "" {
 		return "", errors.New("invalid tracking parameters")
 	}
 	p, err := b.client.Context(ctx).Page(proto.TargetCreateTarget{URL: b.origin + "/gp/your-account/order-details?orderID=" + amazonID})

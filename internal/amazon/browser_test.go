@@ -488,6 +488,18 @@ func TestHexium(t *testing.T) {
 			if _, err = b.Status(ctx, Pair{pair.Address, "Visa 5678"}, id); err == nil {
 				t.Fatal("leaked status")
 			}
+			if status, err = b.Status(ctx, Pair{Card: pair.Card}, id); err != nil || status != "out_for_delivery" {
+				t.Fatalf("card-only status returned %q, %v", status, err)
+			}
+			if status, err = b.Status(ctx, Pair{"Alex, 32 Main", pair.Card}, id); err != nil || status != "out_for_delivery" {
+				t.Fatalf("comma address status returned %q, %v", status, err)
+			}
+			if _, err = b.Status(ctx, Pair{"Alex 32 Main Unit 2", pair.Card}, id); err == nil {
+				t.Fatal("accepted other address")
+			}
+			if _, err = b.Status(ctx, Pair{Card: "Visa 5678"}, id); err == nil {
+				t.Fatal("leaked card-only status")
+			}
 			if _, err = b.Status(ctx, pair, "123-1234567-7654322"); err == nil {
 				t.Fatal("wrong order")
 			}
