@@ -120,6 +120,7 @@ func (s *Server) place(ctx context.Context, a account, r *record) error {
 	defer cancel()
 	id, err := s.shop.Place(ctx, a.pair, r.Order.Item, r.Order.MaxCents)
 	if err != nil {
+		log.Printf("checkout failed for order %s: %v", r.Order.ID, err)
 		return s.update(a, r, review)
 	}
 	status, err := s.status(ctx, a, id)

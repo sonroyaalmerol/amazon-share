@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"log"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -248,6 +250,32 @@ func TestReviewAndReconcile(t *testing.T) {
 	}
 	if got := parse[order](t, request(t, s, rotated[0], "GET", apiOrders+"/"+second, "", "", 200)); got.Status != cancelled {
 		t.Fatal(got)
+	}
+}
+
+type cleanupFailure struct{ Shop }
+
+func (cleanupFailure) Place(context.Context, amazon.Pair, amazon.Item, int) (string, error) {
+	return "", errors.New("shared cart still holds item")
+}
+
+func TestCheckoutFailureEntersReviewAndLogsCause(t *testing.T) {
+	var logs strings.Builder
+	previous := log.Writer()
+	log.SetOutput(io.MultiWriter(previous, &logs))
+	defer log.SetOutput(previous)
+	s := start(t, filepath.Join(t.TempDir(), "db"), family[:1], &shop{}, true)
+	s.shop = cleanupFailure{&shop{}}
+	id := create(t, s, "k")
+	request(t, s, family[0], "POST", apiOrders+"/"+id+"/confirm", "", "", 202)
+	if err := s.process(t.Context(), false); err != nil {
+		t.Fatal(err)
+	}
+	if got := parse[order](t, request(t, s, family[0], "GET", apiOrders+"/"+id, "", "", 200)); got.Status != review {
+		t.Fatalf("status %q, want %q", got.Status, review)
+	}
+	if logged := logs.String(); !strings.Contains(logged, id) || !strings.Contains(logged, "shared cart still holds") {
+		t.Fatalf("want local order id %s and cleanup cause in log, got %s", id, logged)
 	}
 }
 
