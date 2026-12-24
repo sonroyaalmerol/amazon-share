@@ -19,14 +19,14 @@ import (
 )
 
 var family = []Member{
-	{Card: "Visa ending in 1234", Token: strings.Repeat("a", 32), MaxCents: 500},
-	{Card: "Visa ending in 5678", Token: strings.Repeat("b", 32), MaxCents: 500},
-	{Card: "Visa ending in 9012", Token: strings.Repeat("c", 32), MaxCents: 500},
+	{Card: "Visa ending in 1234", Token: strings.Repeat("a", 32)},
+	{Card: "Visa ending in 5678", Token: strings.Repeat("b", 32)},
+	{Card: "Visa ending in 9012", Token: strings.Repeat("c", 32)},
 }
 
 const (
 	address   = "111 First St Toronto ON A1A 1A1"
-	newOrder  = `{"asin":"B012345678","address":"` + address + `","max_cents":500}`
+	newOrder  = `{"asin":"B012345678","address":"` + address + `"}`
 	apiOrders = "/v1/orders"
 	amazonID  = "111-1234567-1234567"
 )
@@ -38,8 +38,8 @@ type shop struct {
 	mismatch bool
 }
 
-func (s *shop) Place(_ context.Context, p amazon.Pair, item amazon.Item, max int) (string, error) {
-	if p != (amazon.Pair{Address: address, Card: family[0].Card}) || item.ASIN != "B012345678" || max != 500 {
+func (s *shop) Place(_ context.Context, p amazon.Pair, item amazon.Item) (string, error) {
+	if p != (amazon.Pair{Address: address, Card: family[0].Card}) || item.ASIN != "B012345678" {
 		panic("wrong checkout")
 	}
 	s.places++
@@ -119,7 +119,7 @@ func TestCardScope(t *testing.T) {
 		}
 	}
 	request(t, s, Member{}, "GET", apiOrders, "", "", 401)
-	for _, body := range []string{newOrder + "{}", strings.Replace(newOrder, "500", "501", 1), strings.Replace(newOrder, "500", "0", 1), strings.Replace(newOrder, "B012345678", "bad", 1), `{"card":"other",` + newOrder[1:]} {
+	for _, body := range []string{newOrder + "{}", `{"max_cents":500,` + newOrder[1:], strings.Replace(newOrder, "B012345678", "bad", 1), `{"card":"other",` + newOrder[1:]} {
 		request(t, s, family[0], "POST", apiOrders, "x", body, 400)
 	}
 	request(t, s, family[0], "POST", apiOrders, "", newOrder, 400)
@@ -128,15 +128,15 @@ func TestCardScope(t *testing.T) {
 func TestOrderRejectsInvalidAddress(t *testing.T) {
 	s := start(t, filepath.Join(t.TempDir(), "db"), family[:1], &shop{}, false)
 	for _, body := range []string{
-		`{"asin":"B012345678","max_cents":500}`,
-		`{"asin":"B012345678","address":"  \t ","max_cents":500}`,
-		`{"asin":"B012345678","address":"` + strings.Repeat("a", maxAddressBytes+1) + `","max_cents":500}`,
+		`{"asin":"B012345678"}`,
+		`{"asin":"B012345678","address":"  \t "}`,
+		`{"asin":"B012345678","address":"` + strings.Repeat("a", maxAddressBytes+1) + `"}`,
 	} {
 		if got := request(t, s, family[0], "POST", apiOrders, "max", body, 400); got == "" {
 			t.Fatal("missing error body")
 		}
 	}
-	request(t, s, family[0], "POST", apiOrders, "max", `{"asin":"B012345678","address":"`+strings.Repeat("a", maxAddressBytes)+`","max_cents":500}`, 201)
+	request(t, s, family[0], "POST", apiOrders, "max", `{"asin":"B012345678","address":"`+strings.Repeat("a", maxAddressBytes)+`"}`, 201)
 }
 
 func TestOrderKeyRejectsOtherAddress(t *testing.T) {
@@ -162,7 +162,7 @@ func TestConcurrentConfirmationAndTracking(t *testing.T) {
 	if got := parse[order](t, request(t, s, family[0], "POST", apiOrders, "k", newOrder, 200)); got.ID != id {
 		t.Fatal("duplicate")
 	}
-	request(t, s, family[0], "POST", apiOrders, "k", strings.Replace(newOrder, "500", "400", 1), 409)
+	request(t, s, family[0], "POST", apiOrders, "k", strings.Replace(newOrder, "B012345678", "B012345679", 1), 409)
 	var wg sync.WaitGroup
 	for range 12 {
 		wg.Go(func() {
@@ -292,7 +292,7 @@ func TestReviewAndReconcile(t *testing.T) {
 
 type cleanupFailure struct{ Shop }
 
-func (cleanupFailure) Place(context.Context, amazon.Pair, amazon.Item, int) (string, error) {
+func (cleanupFailure) Place(context.Context, amazon.Pair, amazon.Item) (string, error) {
 	return "", errors.New("shared cart still holds item")
 }
 
@@ -318,20 +318,19 @@ func TestCheckoutFailureEntersReviewAndLogsCause(t *testing.T) {
 
 type crash struct{ Shop }
 
-func (c crash) Place(ctx context.Context, p amazon.Pair, item amazon.Item, max int) (string, error) {
-	_, _ = c.Shop.Place(ctx, p, item, max)
+func (c crash) Place(ctx context.Context, p amazon.Pair, item amazon.Item) (string, error) {
+	_, _ = c.Shop.Place(ctx, p, item)
 	panic("crash")
 }
 
 func TestInvalidConfig(t *testing.T) {
 	for i, m := range []Member{
 		family[0],
-		{Card: family[1].Card, Token: family[0].Token, MaxCents: 1},
-		{Card: family[1].Card, Token: "weak", MaxCents: 1},
-		{Card: family[1].Card, Token: family[1].Token},
-		{Card: "4111111111111111", Token: family[1].Token, MaxCents: 1},
-		{Card: family[0].Card, Token: family[1].Token, MaxCents: 1},
-		{Card: strings.ToUpper(family[0].Card), Token: family[1].Token, MaxCents: 1},
+		{Card: family[1].Card, Token: family[0].Token},
+		{Card: family[1].Card, Token: "weak"},
+		{Card: "4111111111111111", Token: family[1].Token},
+		{Card: family[0].Card, Token: family[1].Token},
+		{Card: strings.ToUpper(family[0].Card), Token: family[1].Token},
 	} {
 		if s, err := Open(filepath.Join(t.TempDir(), fmt.Sprint(i)), []Member{family[0], m}, nil, false); err == nil {
 			s.Close()
@@ -353,10 +352,133 @@ func (s observedShop) Status(ctx context.Context, p amazon.Pair, id string) (str
 	close(s.tracking)
 	return s.shop.Status(ctx, p, id)
 }
-func (s observedShop) Place(ctx context.Context, p amazon.Pair, item amazon.Item, max int) (string, error) {
+func (s observedShop) Place(ctx context.Context, p amazon.Pair, item amazon.Item) (string, error) {
 	close(s.placed)
 	return "222-1234567-1234567", nil
 }
+
+type placedOrder struct {
+	card string
+	asin string
+}
+
+type serialShop struct {
+	delay       time.Duration
+	mu          sync.Mutex
+	inFlight    int
+	maxInFlight int
+	places      []placedOrder
+	placed      chan struct{}
+}
+
+func (s *serialShop) Place(_ context.Context, p amazon.Pair, item amazon.Item) (string, error) {
+	s.mu.Lock()
+	s.inFlight++
+	s.maxInFlight = max(s.maxInFlight, s.inFlight)
+	s.mu.Unlock()
+	time.Sleep(s.delay)
+	s.mu.Lock()
+	s.inFlight--
+	id := fmt.Sprintf("111-1234567-%07d", len(s.places)+1)
+	s.places = append(s.places, placedOrder{p.Card, item.ASIN})
+	s.mu.Unlock()
+	s.placed <- struct{}{}
+	return id, nil
+}
+
+func (s *serialShop) Status(context.Context, amazon.Pair, string) (string, error) {
+	return ordered, nil
+}
+
+func (s *serialShop) snapshot() (int, []placedOrder) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.maxInFlight, append([]placedOrder(nil), s.places...)
+}
+
+func TestConcurrentConfirmsCheckOutOneAtATime(t *testing.T) {
+	store := &serialShop{delay: 20 * time.Millisecond, placed: make(chan struct{}, len(family))}
+	s, err := Open(filepath.Join(t.TempDir(), "db"), family, store, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := s.Close(); err != nil {
+			t.Error(err)
+		}
+	})
+	asins := []string{"B012345601", "B012345602", "B012345603"}
+	ids := make([]string, len(family))
+	for i, m := range family {
+		body := `{"asin":"` + asins[i] + `","address":"` + address + `"}`
+		ids[i] = parse[order](t, request(t, s, m, "POST", apiOrders, "k", body, 201)).ID
+	}
+	host := httptest.NewServer(s)
+	defer host.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- s.Run(ctx) }()
+	var wg sync.WaitGroup
+	for i, m := range family {
+		wg.Go(func() {
+			req, err := http.NewRequestWithContext(ctx, "POST", host.URL+apiOrders+"/"+ids[i]+"/confirm", nil)
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			req.Header.Set("Authorization", "Bearer "+m.Token)
+			resp, err := host.Client().Do(req)
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			resp.Body.Close()
+			if resp.StatusCode != 202 {
+				t.Errorf("confirm got %d, want 202", resp.StatusCode)
+			}
+		})
+	}
+	wg.Wait()
+	for range family {
+		select {
+		case <-ctx.Done():
+			t.Fatal("timed out waiting for all three checkouts")
+		case <-store.placed:
+		}
+	}
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	maxInFlight, places := store.snapshot()
+	if maxInFlight != 1 {
+		t.Fatalf("%d checkouts in flight at once, want 1", maxInFlight)
+	}
+	if len(places) != len(family) {
+		t.Fatalf("placed %d orders, want %d", len(places), len(family))
+	}
+	for i, m := range family {
+		count := 0
+		for _, p := range places {
+			if p.card == m.Card {
+				count++
+				if p.asin != asins[i] {
+					t.Errorf("card %q placed ASIN %s, want %s", m.Card, p.asin, asins[i])
+				}
+			}
+		}
+		if count != 1 {
+			t.Errorf("card %q placed %d times, want 1", m.Card, count)
+		}
+	}
+	for i, id := range ids {
+		if got := parse[order](t, request(t, s, family[i], "GET", apiOrders+"/"+id, "", "", 200)); got.Status != ordered {
+			t.Errorf("order %d status %q, want %q", i, got.Status, ordered)
+		}
+	}
+}
+
 func TestConfirmationWakesWorker(t *testing.T) {
 	s := start(t, filepath.Join(t.TempDir(), "db"), family[:1], &shop{status: ordered}, true)
 	first := create(t, s, "first")

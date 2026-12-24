@@ -29,14 +29,21 @@ type Config struct {
 	Binary                  string            `json:"binary,omitempty"`
 	Selectors               map[string]string `json:"selectors,omitempty"`
 	AllowCanadianDollarSign bool              `json:"allow_canadian_dollar_sign,omitempty"`
+	disableComponentUpdate  bool
 }
 
 type Browser struct {
 	client                  *rod.Browser
 	pid                     int
+	lock                    *os.File
 	origin                  string
 	selectors               map[string]string
 	allowCanadianDollarSign bool
+}
+
+func releaseProfile(lock *os.File) {
+	syscall.Flock(int(lock.Fd()), syscall.LOCK_UN)
+	lock.Close()
 }
 
 func hexiumBinary(path string) (string, error) {
@@ -76,27 +83,45 @@ func Open(cfg Config, headed bool) (*Browser, error) {
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return nil, err
 	}
+	lock, err := os.OpenFile(filepath.Join(dir, profileLock), os.O_CREATE|os.O_RDWR, 0600)
+	if err != nil {
+		return nil, err
+	}
+	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		lock.Close()
+		if errors.Is(err, syscall.EWOULDBLOCK) {
+			return nil, errProfileLocked
+		}
+		return nil, err
+	}
 	binary, err := hexiumBinary(cfg.Binary)
 	if err != nil {
+		releaseProfile(lock)
 		return nil, err
 	}
 	l := launcher.New().Bin(binary).UserDataDir(dir).Headless(!headed).
 		Set("hexium-fingerprint", "off").
 		NoSandbox(false).Delete("disable-site-isolation-trials").Delete("disable-features").
 		Delete("use-mock-keychain").Set("window-size", "1440,1000")
+	if cfg.disableComponentUpdate {
+		l.Set("disable-component-update")
+	}
 	url, err := l.Launch()
 	if err != nil {
+		releaseProfile(lock)
 		return nil, err
 	}
 	client := rod.New().ControlURL(url).NoDefaultDevice()
 	if err := client.Connect(); err != nil {
 		l.Kill()
+		releaseProfile(lock)
 		return nil, err
 	}
-	return &Browser{client: client, pid: l.PID(), origin: "https://www.amazon.ca", selectors: cfg.Selectors, allowCanadianDollarSign: cfg.AllowCanadianDollarSign}, nil
+	return &Browser{client: client, pid: l.PID(), lock: lock, origin: defaultOrigin, selectors: cfg.Selectors, allowCanadianDollarSign: cfg.AllowCanadianDollarSign}, nil
 }
 
 func (b *Browser) Close() {
+	defer releaseProfile(b.lock)
 	shutdown := b.client.Timeout(5 * time.Second)
 	pages, err := shutdown.Pages()
 	if err != nil {
@@ -130,28 +155,32 @@ func (b *Browser) Cart(ctx context.Context) error {
 	return err
 }
 
-func (b *Browser) Check(ctx context.Context) error {
+func (b *Browser) Check(ctx context.Context) (int, error) {
 	p, err := b.client.Context(ctx).Page(proto.TargetCreateTarget{URL: b.origin + cartPath})
 	if err != nil {
-		return errors.New("could not load Amazon.ca cart")
+		return 0, errors.New("could not load Amazon.ca cart")
 	}
 	s := session{page: p, browser: b}
 	defer s.close()
-	_, cartErr := s.step(emptyStep)
+	rows, cartErr := s.cartSnapshot(ctx)
 	if err = p.Navigate(b.origin + "/gp/your-account/order-history"); err != nil {
-		return errors.New("could not open order history")
+		return 0, errors.New("could not open order history")
 	}
 	state, err := s.step("session")
 	if err != nil {
-		return fmt.Errorf("could not verify session: %w", err)
+		return 0, fmt.Errorf("could not verify session: %w", err)
 	}
 	if state != "signed_in" {
-		return errors.New("sign in using amazon-share login")
+		return 0, errors.New("sign in using amazon-share login")
 	}
 	if cartErr != nil {
-		return fmt.Errorf("verified signed-in session, could not verify an empty cart: %w", cartErr)
+		return 0, fmt.Errorf("verified signed-in session, could not read the cart: %w", cartErr)
 	}
-	return nil
+	items := 0
+	for _, row := range rows {
+		items += row.Quantity
+	}
+	return items, nil
 }
 
 //go:embed checkout.js
@@ -162,7 +191,6 @@ type session struct {
 	browser       *Browser
 	pair          Pair
 	asin          string
-	maxCents      int
 	order         string
 	customization map[string]string
 }
@@ -176,23 +204,30 @@ func (s session) close() {
 }
 
 func (s session) step(name string) (string, error) {
+	return s.stepArg(name, "")
+}
+
+func (s session) stepArg(name, arg string) (string, error) {
 	ctx, cancel := context.WithTimeout(s.page.GetContext(), stepTimeout)
 	defer cancel()
 	p := s.page.Context(ctx)
 	for {
 		doc, err := p.Evaluate(rod.Eval("() => document").ByObject())
 		if err != nil {
+			if ctx.Err() != nil {
+				return "", fmt.Errorf("waiting for %s: %w", name, ctx.Err())
+			}
 			return "", fmt.Errorf("cannot access %s page", name)
 		}
-		result, err := p.Evaluate(rod.Eval(script, name, s.browser.origin, s.browser.selectors, s.pair, s.asin, s.maxCents, s.order, s.browser.allowCanadianDollarSign, s.customization).This(doc))
+		result, err := p.Evaluate(rod.Eval(script, name, s.browser.origin, s.browser.selectors, s.pair, s.asin, s.order, s.browser.allowCanadianDollarSign, s.customization, arg).This(doc))
 		_ = p.Release(doc)
 		if err != nil {
+			if ctx.Err() != nil {
+				return "", fmt.Errorf("waiting for %s: %w", name, ctx.Err())
+			}
 			return "", fmt.Errorf("failed %s %w", name, errVerification)
 		}
 		if value := result.Value.Str(); value != "" {
-			if value == "occupied" {
-				return "", errCartOccupied
-			}
 			return value, nil
 		}
 		select {
@@ -204,10 +239,11 @@ func (s session) step(name string) (string, error) {
 }
 
 const (
+	defaultOrigin  = "https://www.amazon.ca"
+	profileLock    = ".browser.lock"
 	stepTimeout    = 15 * time.Second
 	cleanupTimeout = 3 * stepTimeout
 	cartPath       = "/gp/cart/view.html"
-	emptyStep      = "empty"
 	addressStep    = "address"
 	cardStep       = "card"
 	editAction     = "edit"
@@ -220,21 +256,27 @@ func (s session) clearCart(ctx context.Context) error {
 	if err := s.page.Navigate(s.browser.origin + cartPath); err != nil {
 		return err
 	}
-	if _, err := s.step("remove"); err == nil {
-		if _, err = s.step(emptyStep); err == nil {
-			return nil
-		}
+	if _, err := s.step("remove"); err != nil {
+		return err
 	}
 	if err := s.page.Navigate(s.browser.origin + cartPath); err != nil {
 		return err
 	}
-	_, err := s.step(emptyStep)
-	return err
+	return s.cartLineGone(ctx)
 }
 
-func (s session) releaseCart(ctx context.Context, err error) error {
+func (s session) releaseCart(ctx context.Context, remembered []string, err error) error {
 	if cleanupErr := s.clearCart(ctx); cleanupErr != nil {
-		return errors.Join(err, fmt.Errorf("%w %s: %w", errCartNotCleared, s.asin, cleanupErr))
+		err = errors.Join(err, fmt.Errorf("%w %s: %w", errCartNotCleared, s.asin, cleanupErr))
+	}
+	return s.restoreCart(ctx, remembered, err)
+}
+
+func (s session) restoreCart(ctx context.Context, remembered []string, err error) error {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cleanupTimeout)
+	defer cancel()
+	if restoreErr := s.cartRestore(ctx, remembered); restoreErr != nil {
+		return errors.Join(err, fmt.Errorf("cart selection not restored: %w", restoreErr))
 	}
 	return err
 }
@@ -242,58 +284,93 @@ func (s session) releaseCart(ctx context.Context, err error) error {
 var (
 	orderID           = regexp.MustCompile(`^[0-9]{3}-[0-9]{7}-[0-9]{7}$`)
 	productID         = regexp.MustCompile(`^[A-Z0-9]{10}$`)
-	errCartOccupied   = errors.New("shared cart contains items")
+	errProfileLocked  = errors.New("Hexium profile is in use by another amazon-share process")
 	errCartNotCleared = errors.New("shared cart still holds item")
 	errVerification   = errors.New("verification")
 )
 
-func (b *Browser) Place(ctx context.Context, pair Pair, item Item, maxCents int) (string, error) {
-	return b.checkout(ctx, pair, item, maxCents, true)
+func (b *Browser) Place(ctx context.Context, pair Pair, item Item) (string, error) {
+	return b.checkout(ctx, pair, item, true)
 }
 
-func (b *Browser) Preview(ctx context.Context, pair Pair, item Item, maxCents int) error {
-	_, err := b.checkout(ctx, pair, item, maxCents, false)
+func (b *Browser) Preview(ctx context.Context, pair Pair, item Item) error {
+	_, err := b.checkout(ctx, pair, item, false)
 	return err
 }
 
-func (b *Browser) checkout(ctx context.Context, pair Pair, item Item, maxCents int, purchase bool) (string, error) {
-	if !item.Valid() || maxCents < 1 || pair.Address == "" || pair.Card == "" {
+func (b *Browser) checkout(ctx context.Context, pair Pair, item Item, purchase bool) (string, error) {
+	if !item.Valid() || pair.Address == "" || pair.Card == "" {
 		return "", errors.New("invalid order parameters")
 	}
 	p, err := b.client.Context(ctx).Page(proto.TargetCreateTarget{URL: b.origin + cartPath})
 	if err != nil {
 		return "", err
 	}
-	s := session{page: p, browser: b, pair: pair, asin: item.ASIN, maxCents: maxCents, customization: item.Customization}
+	s := session{page: p, browser: b, pair: pair, asin: item.ASIN, customization: item.Customization}
 	defer s.close()
-	if _, err = s.step(emptyStep); err != nil {
+	if err = s.cartSave(ctx); err != nil {
 		return "", err
 	}
 	if err = s.page.Navigate(b.origin + "/dp/" + item.ASIN); err != nil {
 		return "", err
 	}
-	if err = s.place(item); err != nil {
-		return "", s.releaseCart(ctx, err)
+	if err = s.addItem(item); err != nil {
+		return "", s.releaseCart(ctx, nil, err)
 	}
-	if purchase {
-		return s.submit()
+	remembered, err := s.selectOwnLine(ctx)
+	if err != nil {
+		return "", s.releaseCart(ctx, remembered, err)
 	}
-	return "", s.releaseCart(ctx, nil)
+	if err = s.review(); err != nil {
+		return "", s.releaseCart(ctx, remembered, err)
+	}
+	if !purchase {
+		return "", s.releaseCart(ctx, remembered, nil)
+	}
+	id, err := s.submit()
+	if err != nil {
+		return "", s.restoreCart(ctx, remembered, err)
+	}
+	if restoreErr := s.restoreCart(ctx, remembered, nil); restoreErr != nil {
+		log.Printf("Order placed, but %v", restoreErr)
+	}
+	return id, nil
 }
 
-func (s session) place(item Item) error {
+func (s session) addItem(item Item) error {
 	if item.AcceptTerms || len(item.Variant) > 0 {
 		if _, err := s.configure(item, true); err != nil {
 			return err
 		}
 	}
 	if item.AcceptTerms {
-		if err := s.page.Navigate(s.browser.origin + cartPath); err != nil {
-			return err
-		}
-	} else if _, err := s.step("add"); err != nil {
-		return err
+		return s.page.Navigate(s.browser.origin + cartPath)
 	}
+	_, err := s.step("add")
+	return err
+}
+
+func (s session) selectOwnLine(ctx context.Context) ([]string, error) {
+	if err := s.page.Navigate(s.browser.origin + cartPath); err != nil {
+		return nil, err
+	}
+	rows, err := s.cartSnapshot(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var ours []cartRow
+	for _, row := range rows {
+		if row.ASIN == s.asin {
+			ours = append(ours, row)
+		}
+	}
+	if len(ours) != 1 {
+		return nil, fmt.Errorf("%w: want one cart line of %s, got %d", errVerification, s.asin, len(ours))
+	}
+	return s.cartSelect(ctx, ours[0].ID)
+}
+
+func (s session) review() error {
 	for _, step := range []string{"checkout", addressStep, cardStep} {
 		action, err := s.step(step)
 		if err != nil {

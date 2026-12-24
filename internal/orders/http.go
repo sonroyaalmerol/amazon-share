@@ -101,7 +101,7 @@ func (s *Server) options(w http.ResponseWriter, r *http.Request, _ account) {
 func (s *Server) create(w http.ResponseWriter, r *http.Request, a account) {
 	key := r.Header.Get("Idempotency-Key")
 	var req requestBody
-	valid := keyPattern.MatchString(key) && len(r.Header.Values("Idempotency-Key")) == 1 && decode(w, r, &req) && req.Valid() && req.MaxCents >= 1 && req.MaxCents <= a.limit
+	valid := keyPattern.MatchString(key) && len(r.Header.Values("Idempotency-Key")) == 1 && decode(w, r, &req) && req.Valid()
 	address, err := NormalizeAddress(req.Address)
 	if !valid || err != nil {
 		reject(w, 400)
@@ -119,7 +119,7 @@ func (s *Server) create(w http.ResponseWriter, r *http.Request, a account) {
 			if err != nil {
 				return err
 			}
-			if rec.Order.MaxCents != req.MaxCents || !rec.Order.Item.Equal(req.Item) || rec.Order.Address != req.Address {
+			if !rec.Order.Item.Equal(req.Item) || rec.Order.Address != req.Address {
 				return conflict
 			}
 			code = 200
@@ -154,7 +154,7 @@ func (s *Server) confirm(w http.ResponseWriter, r *http.Request, a account) {
 		if o.Status != pending {
 			return nil
 		}
-		if s.stale(a, o) {
+		if s.stale(o) {
 			code = 409
 			return s.save(b, &rec, expired)
 		}

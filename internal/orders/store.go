@@ -18,20 +18,18 @@ import (
 )
 
 type Shop interface {
-	Place(context.Context, amazon.Pair, amazon.Item, int) (string, error)
+	Place(context.Context, amazon.Pair, amazon.Item) (string, error)
 	Status(context.Context, amazon.Pair, string) (string, error)
 }
 
 type Member struct {
-	Card     string `json:"card"`
-	Token    string `json:"token"`
-	MaxCents int    `json:"max_cents"`
+	Card  string `json:"card"`
+	Token string `json:"token"`
 }
 
 type account struct {
-	key   []byte
-	card  string
-	limit int
+	key  []byte
+	card string
 }
 
 func (a account) pair(o order) amazon.Pair {
@@ -53,8 +51,7 @@ type Server struct {
 
 type requestBody struct {
 	amazon.Item
-	Address  string `json:"address"`
-	MaxCents int    `json:"max_cents"`
+	Address string `json:"address"`
 }
 type order struct {
 	ID string `json:"id"`
@@ -111,8 +108,8 @@ func NormalizeAddress(address string) (string, error) {
 
 func (m Member) Validated() (Member, error) {
 	m.Card = normalizeSpaces(m.Card)
-	if !cardPattern.MatchString(m.Card) || !tokenPattern.MatchString(m.Token) || m.MaxCents <= 0 || m.MaxCents > 1<<53-1 {
-		return Member{}, errors.New("member requires a masked card with issuer and last four digits, 32-256 character token and positive safe limit")
+	if !cardPattern.MatchString(m.Card) || !tokenPattern.MatchString(m.Token) {
+		return Member{}, errors.New("member requires a masked card with issuer and last four digits and 32-256 character token")
 	}
 	return m, nil
 }
@@ -135,7 +132,7 @@ func validate(members []Member) (map[[32]byte]account, error) {
 		}
 		seen[card] = true
 		key := sha256.Sum256([]byte(m.Card))
-		accounts[token] = account{key[:], m.Card, m.MaxCents}
+		accounts[token] = account{key[:], m.Card}
 	}
 	return accounts, nil
 }
@@ -236,6 +233,6 @@ func (s *Server) save(b *bolt.Bucket, r *record, status string) error {
 	return stream.Put(binary.BigEndian.AppendUint64(nil, seq), body)
 }
 
-func (s *Server) stale(a account, o order) bool {
-	return !s.now().Before(o.Created.Add(lifetime)) || o.MaxCents > a.limit
+func (s *Server) stale(o order) bool {
+	return !s.now().Before(o.Created.Add(lifetime))
 }

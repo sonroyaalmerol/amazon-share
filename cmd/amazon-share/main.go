@@ -138,10 +138,11 @@ func run(ctx context.Context, path string, args []string) error {
 		defer browser.Close()
 		ctx, cancel := context.WithTimeout(ctx, time.Minute)
 		defer cancel()
-		if err := browser.Check(ctx); err != nil {
+		items, err := browser.Check(ctx)
+		if err != nil {
 			return err
 		}
-		log.Print("Hexium verified an empty Amazon.ca cart and signed-in session.")
+		log.Printf("Hexium verified the Amazon.ca cart and signed-in session. The cart holds %d items.", items)
 		return nil
 	case "preview", "verify":
 		index, err := strconv.Atoi(args[1])
@@ -173,8 +174,8 @@ func run(ctx context.Context, path string, args []string) error {
 			log.Printf("Verified order details for member %d, status %s", index, status)
 			return nil
 		}
-		log.Print("Preview can change checkout preferences. It removes its own item and verifies the cart is empty. Check the cart if an error says it still holds the item.")
-		if err := browser.Preview(ctx, amazon.Pair{Address: address, Card: member.Card}, item, member.MaxCents); err != nil {
+		log.Print("Preview can change checkout preferences. It removes its own item, restores the ticks of other cart items, and may leave an item of the same ASIN in Save for later. Check the cart if an error says it still holds the item.")
+		if err := browser.Preview(ctx, amazon.Pair{Address: address, Card: member.Card}, item); err != nil {
 			return err
 		}
 		log.Print("Checkout checks passed. Stopped before submission.")

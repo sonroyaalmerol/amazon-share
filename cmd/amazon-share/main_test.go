@@ -25,6 +25,7 @@ func TestConfiguration(t *testing.T) {
 		{`{"listen":"0.0.0.0:8080"}`, 0600, false},
 		{`{"listen":"localhost:8080"}`, 0600, false},
 		{`{"live":true,"typo":true}`, 0600, false},
+		{`{"listen":"127.0.0.1:8080","members":[{"max_cents":1}]}`, 0600, false},
 		{`{} {}`, 0600, false},
 		{`{}`, 0644, false},
 	} {

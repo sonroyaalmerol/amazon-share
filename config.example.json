@@ -9,7 +9,6 @@
   "members": [
     {
       "token": "CHANGE_ME",
-      "max_cents": 7500,
       "card": "Visa ending in 1234"
     }
   ]

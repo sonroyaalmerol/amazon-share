@@ -65,7 +65,7 @@ func (s *Server) process(ctx context.Context, poll bool) error {
 			o := r.Order
 			switch o.Status {
 			case pending:
-				if s.stale(a, o) {
+				if s.stale(o) {
 					if err := s.update(a, &r, expired); err != nil && !errors.Is(err, conflict) {
 						return err
 					}
@@ -112,7 +112,7 @@ func (s *Server) update(a account, r *record, status string) error {
 }
 
 func (s *Server) place(ctx context.Context, a account, r *record) error {
-	if !s.live || s.stale(a, r.Order) {
+	if !s.live || s.stale(r.Order) {
 		return s.update(a, r, expired)
 	}
 	if err := s.update(a, r, placing); err != nil {
@@ -120,7 +120,7 @@ func (s *Server) place(ctx context.Context, a account, r *record) error {
 	}
 	ctx, cancel := context.WithTimeout(ctx, checkoutTimeout)
 	defer cancel()
-	id, err := s.shop.Place(ctx, a.pair(r.Order), r.Order.Item, r.Order.MaxCents)
+	id, err := s.shop.Place(ctx, a.pair(r.Order), r.Order.Item)
 	if err != nil {
 		log.Printf("checkout failed for order %s: %v", r.Order.ID, err)
 		return s.update(a, r, review)

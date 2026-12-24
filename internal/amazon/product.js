@@ -130,7 +130,7 @@ async (origin, item, add) => {
         !!visible(button) && !button.disabled && !doc.querySelector('[aria-invalid=true],input[type=file]') &&
         !list(doc,'input,textarea,select').some(x=>visible(x)&&!x.closest(typeSelector))
     if (add && product.ready) {
-        check(asin()===item.asin && text(document.querySelector('#nav-cart-count'))==='0')
+        check(asin()===item.asin)
         check(list(doc,'button[role=combobox]').some(x=>visible(x)&&text(x)==='Quantity: 1'))
         for(const [el,read] of applied) check(visible(el) && read()===(answers[labelOf(el)]||''))
         check(text(button)==='Add to cart')
