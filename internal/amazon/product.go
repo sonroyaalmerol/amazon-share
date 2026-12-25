@@ -47,6 +47,36 @@ func (i Item) Equal(other Item) bool {
 	return i.ASIN == other.ASIN && i.AcceptTerms == other.AcceptTerms && maps.Equal(i.Variant, other.Variant) && maps.Equal(i.Customization, other.Customization)
 }
 
+const (
+	MinLines    = 1
+	MaxLines    = 10
+	MinQuantity = 1
+	MaxQuantity = 10
+)
+
+type Line struct {
+	Item
+	Quantity int `json:"quantity"`
+}
+
+func (l Line) Valid() bool {
+	return l.Item.Valid() && l.Quantity >= MinQuantity && l.Quantity <= MaxQuantity
+}
+
+func ValidLines(lines []Line) bool {
+	if len(lines) < MinLines || len(lines) > MaxLines {
+		return false
+	}
+	seen := make(map[string]bool, len(lines))
+	for _, line := range lines {
+		if !line.Valid() || seen[line.ASIN] {
+			return false
+		}
+		seen[line.ASIN] = true
+	}
+	return true
+}
+
 type Product struct {
 	ASIN         string                       `json:"asin"`
 	Title        string                       `json:"title"`
@@ -84,7 +114,7 @@ func Discover(ctx context.Context, binary string, item Item) (Product, error) {
 	if err != nil {
 		return Product{}, errors.New("product page unavailable")
 	}
-	s := session{browser: b, page: p, asin: item.ASIN}
+	s := session{browser: b, page: p}
 	defer s.close()
 	return s.configure(item, false)
 }
