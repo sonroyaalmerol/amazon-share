@@ -18,7 +18,8 @@ import (
 )
 
 type Shop interface {
-	Place(context.Context, amazon.Pair, amazon.Item) (string, error)
+	Quote(context.Context, amazon.Pair, []amazon.Line, []amazon.Choice) (amazon.Quote, error)
+	Place(context.Context, amazon.Pair, []amazon.Line, amazon.Quote) (string, error)
 	Status(context.Context, amazon.Pair, string) (string, error)
 }
 
@@ -50,12 +51,33 @@ type Server struct {
 }
 
 type requestBody struct {
-	amazon.Item
-	Address string `json:"address"`
+	Items    []amazon.Line   `json:"items"`
+	Address  string          `json:"address"`
+	Delivery []amazon.Choice `json:"delivery,omitempty"`
 }
+
+func (r requestBody) matches(other requestBody) bool {
+	if r.Address != other.Address || len(r.Items) != len(other.Items) {
+		return false
+	}
+	for i, line := range r.Items {
+		if !line.Item.Equal(other.Items[i].Item) || line.Quantity != other.Items[i].Quantity {
+			return false
+		}
+	}
+	return true
+}
+
+type quote struct {
+	ID        string    `json:"id"`
+	ExpiresAt time.Time `json:"expires_at"`
+	amazon.Quote
+}
+
 type order struct {
 	ID string `json:"id"`
 	requestBody
+	Quote   *quote    `json:"quote,omitempty"`
 	Status  string    `json:"status"`
 	Created time.Time `json:"created_at"`
 	Updated time.Time `json:"updated_at"`
@@ -70,10 +92,12 @@ type event struct {
 }
 
 const (
+	quoting         = "quoting"
 	pending         = "pending"
 	queued          = "queued"
 	placing         = "placing"
 	review          = "review"
+	failed          = "failed"
 	expired         = "expired"
 	ordered         = "ordered"
 	cancelled       = "cancelled"
@@ -234,5 +258,14 @@ func (s *Server) save(b *bolt.Bucket, r *record, status string) error {
 }
 
 func (s *Server) stale(o order) bool {
-	return !s.now().Before(o.Created.Add(lifetime))
+	deadline := o.Created.Add(lifetime)
+	switch o.Status {
+	case pending, queued:
+		if o.Quote != nil {
+			deadline = o.Quote.ExpiresAt
+		}
+	case quoting:
+		deadline = o.Updated.Add(lifetime)
+	}
+	return !s.now().Before(deadline)
 }

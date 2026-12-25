@@ -24,7 +24,22 @@ import (
 	"github.com/sonroyaalmerol/amazon-share/internal/orders"
 )
 
-var errUsage = errors.New("usage: amazon-share [-config file] token | login | cart | check | serve | product ASIN [options.json] | preview MEMBER_NUMBER ADDRESS ASIN [options.json] | verify MEMBER_NUMBER AMAZON_ID | reconcile LOCAL_ID AMAZON_ID_OR_none")
+const (
+	cmdCart       = "cart"
+	cmdProduct    = "product"
+	cmdPreview    = "preview"
+	cmdVerify     = "verify"
+	previewArgs   = 4
+	verifyArgs    = 3
+	reconcileArgs = 3
+)
+
+var (
+	errUsage           = errors.New("usage: amazon-share [-config file] token | login | cart | check | serve | product ASIN [options.json] | preview MEMBER_NUMBER ADDRESS ORDER.json | verify MEMBER_NUMBER AMAZON_ID | reconcile LOCAL_ID AMAZON_ID_OR_none")
+	errOrderFile       = errors.New("invalid order file")
+	errOrderLines      = errors.New("invalid order lines")
+	errDeliveryChoices = errors.New("invalid delivery choices")
+)
 
 type config struct {
 	Listen  string          `json:"listen"`
@@ -85,11 +100,11 @@ func run(ctx context.Context, path string, args []string) error {
 		_, err := fmt.Printf("%x\n", token)
 		return err
 	}
-	arity := map[string]int{"serve": 1, "login": 1, "cart": 1, "check": 1, "preview": 4, "verify": 3, "reconcile": 3}
-	if len(args) > 0 && args[0] == "product" {
-		arity["product"] = 2
+	arity := map[string]int{"serve": 1, "login": 1, "check": 1, "reconcile": reconcileArgs, cmdCart: 1, cmdPreview: previewArgs, cmdVerify: verifyArgs}
+	if len(args) > 0 && args[0] == cmdProduct {
+		arity[cmdProduct] = 2
 	}
-	if len(args) == 0 || (len(args) != arity[args[0]] && !((args[0] == "preview" || args[0] == "product") && len(args) == arity[args[0]]+1)) {
+	if len(args) == 0 || (len(args) != arity[args[0]] && !(args[0] == cmdProduct && len(args) == arity[args[0]]+1)) {
 		return errUsage
 	}
 	cfg, err := readConfig(path)
@@ -97,7 +112,7 @@ func run(ctx context.Context, path string, args []string) error {
 		return err
 	}
 	var item amazon.Item
-	if args[0] == "product" || args[0] == "preview" {
+	if args[0] == cmdProduct {
 		n := arity[args[0]]
 		if len(args) > n {
 			file, err := os.Open(args[n])
@@ -119,8 +134,34 @@ func run(ctx context.Context, path string, args []string) error {
 			return errors.New("invalid item or missing customization consent")
 		}
 	}
+	var lines []amazon.Line
+	var choices []amazon.Choice
+	if args[0] == cmdPreview {
+		file, err := os.Open(args[previewArgs-1])
+		if err != nil {
+			return err
+		}
+		defer file.Close()
+		var body struct {
+			Items    []amazon.Line   `json:"items"`
+			Delivery []amazon.Choice `json:"delivery"`
+		}
+		dec := json.NewDecoder(file)
+		dec.DisallowUnknownFields()
+		if dec.Decode(&body) != nil || dec.Decode(new(any)) != io.EOF {
+			return errOrderFile
+		}
+		if !amazon.ValidLines(body.Items) {
+			return errOrderLines
+		}
+		if !amazon.ValidChoices(body.Items, body.Delivery) {
+			return errDeliveryChoices
+		}
+		lines = body.Items
+		choices = body.Delivery
+	}
 	switch args[0] {
-	case "product":
+	case cmdProduct:
 		ctx, cancel := context.WithTimeout(ctx, time.Minute)
 		defer cancel()
 		product, err := amazon.Discover(ctx, cfg.Browser.Binary, item)
@@ -144,7 +185,7 @@ func run(ctx context.Context, path string, args []string) error {
 		}
 		log.Printf("Hexium verified the Amazon.ca cart and signed-in session. The cart holds %d items.", items)
 		return nil
-	case "preview", "verify":
+	case cmdPreview, cmdVerify:
 		index, err := strconv.Atoi(args[1])
 		if err != nil || index < 1 || index > len(cfg.Members) {
 			return errors.New("member number is the position in members, starting at 1")
@@ -154,7 +195,7 @@ func run(ctx context.Context, path string, args []string) error {
 			return err
 		}
 		var address string
-		if args[0] == "preview" {
+		if args[0] == cmdPreview {
 			if address, err = orders.NormalizeAddress(args[2]); err != nil {
 				return err
 			}
@@ -164,9 +205,9 @@ func run(ctx context.Context, path string, args []string) error {
 			return err
 		}
 		defer browser.Close()
-		ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+		ctx, cancel := context.WithTimeout(ctx, amazon.OrderTimeout(len(lines)))
 		defer cancel()
-		if args[0] == "verify" {
+		if args[0] == cmdVerify {
 			status, err := browser.Status(ctx, amazon.Pair{Card: member.Card}, args[2])
 			if err != nil {
 				return err
@@ -174,20 +215,22 @@ func run(ctx context.Context, path string, args []string) error {
 			log.Printf("Verified order details for member %d, status %s", index, status)
 			return nil
 		}
-		log.Print("Preview can change checkout preferences. It removes its own item, restores the ticks of other cart items, and may leave an item of the same ASIN in Save for later. Check the cart if an error says it still holds the item.")
-		if err := browser.Preview(ctx, amazon.Pair{Address: address, Card: member.Card}, item); err != nil {
+		log.Print("Preview can change checkout preferences. It removes its own items, restores the ticks of other cart items and moves rows it saved for later back to the cart. A saved row stays saved and is reported when its ASIN is still in the active cart. Check the cart if an error says it still holds an ASIN.")
+		quote, err := browser.Quote(ctx, amazon.Pair{Address: address, Card: member.Card}, lines, choices)
+		if err != nil {
 			return err
 		}
-		log.Print("Checkout checks passed. Stopped before submission.")
-		return nil
-	case "login", "cart":
+		out := json.NewEncoder(os.Stdout)
+		out.SetIndent("", "  ")
+		return out.Encode(quote)
+	case "login", cmdCart:
 		browser, err := amazon.Open(cfg.Browser, true)
 		if err != nil {
 			return err
 		}
 		defer browser.Close()
 		openPage := browser.Login
-		if args[0] == "cart" {
+		if args[0] == cmdCart {
 			openPage = browser.Cart
 		}
 		if err := openPage(ctx); err != nil {
@@ -209,7 +252,7 @@ func run(ctx context.Context, path string, args []string) error {
 			return err
 		}
 		defer closeServer()
-		ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+		ctx, cancel := context.WithTimeout(ctx, amazon.BaseTimeout)
 		defer cancel()
 		return server.Reconcile(ctx, args[1], args[2])
 	default:
@@ -221,23 +264,59 @@ func run(ctx context.Context, path string, args []string) error {
 	}
 }
 
+type browserShop struct {
+	cfg     amazon.Config
+	browser *amazon.Browser
+}
+
+func (s *browserShop) open() (*amazon.Browser, error) {
+	if s.browser == nil {
+		browser, err := amazon.Open(s.cfg, false)
+		if err != nil {
+			return nil, err
+		}
+		s.browser = browser
+	}
+	return s.browser, nil
+}
+
+func (s *browserShop) Close() {
+	if s.browser != nil {
+		s.browser.Close()
+	}
+}
+
+func (s *browserShop) Quote(ctx context.Context, pair amazon.Pair, lines []amazon.Line, choices []amazon.Choice) (amazon.Quote, error) {
+	browser, err := s.open()
+	if err != nil {
+		return amazon.Quote{}, err
+	}
+	return browser.Quote(ctx, pair, lines, choices)
+}
+
+func (s *browserShop) Place(ctx context.Context, pair amazon.Pair, lines []amazon.Line, confirmed amazon.Quote) (string, error) {
+	browser, err := s.open()
+	if err != nil {
+		return "", err
+	}
+	return browser.Place(ctx, pair, lines, confirmed)
+}
+
+func (s *browserShop) Status(ctx context.Context, pair amazon.Pair, id string) (string, error) {
+	browser, err := s.open()
+	if err != nil {
+		return "", err
+	}
+	return browser.Status(ctx, pair, id)
+}
+
 func open(cfg config) (*orders.Server, func(), error) {
 	if err := os.MkdirAll(filepath.Dir(cfg.dbPath), 0700); err != nil {
 		return nil, nil, err
 	}
-	var shop orders.Shop
-	closeBrowser := func() {}
-	if cfg.Live {
-		browser, err := amazon.Open(cfg.Browser, false)
-		if err != nil {
-			return nil, nil, err
-		}
-		shop = browser
-		closeBrowser = browser.Close
-	}
+	shop := &browserShop{cfg: cfg.Browser}
 	server, err := orders.Open(cfg.dbPath, cfg.Members, shop, cfg.Live)
 	if err != nil {
-		closeBrowser()
 		return nil, nil, err
 	}
 	server.Catalog = func(ctx context.Context, item amazon.Item) (amazon.Product, error) {
@@ -247,7 +326,7 @@ func open(cfg config) (*orders.Server, func(), error) {
 		if err := server.Close(); err != nil {
 			log.Printf("closing order store: %v", err)
 		}
-		closeBrowser()
+		shop.Close()
 	}, nil
 }
 

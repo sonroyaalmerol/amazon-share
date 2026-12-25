@@ -2,6 +2,7 @@ package orders
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"log"
 	"regexp"
@@ -13,8 +14,7 @@ import (
 )
 
 const (
-	checkoutTimeout = 2 * time.Minute
-	pollInterval    = 15 * time.Minute
+	pollInterval = 15 * time.Minute
 )
 
 var (
@@ -64,6 +64,10 @@ func (s *Server) process(ctx context.Context, poll bool) error {
 			}
 			o := r.Order
 			switch o.Status {
+			case quoting:
+				if err := s.quote(ctx, a, &r); err != nil && !errors.Is(err, conflict) {
+					return err
+				}
 			case pending:
 				if s.stale(o) {
 					if err := s.update(a, &r, expired); err != nil && !errors.Is(err, conflict) {
@@ -111,16 +115,47 @@ func (s *Server) update(a account, r *record, status string) error {
 	})
 }
 
+func (s *Server) quote(ctx context.Context, a account, r *record) error {
+	if s.stale(r.Order) {
+		return s.update(a, r, expired)
+	}
+	if s.shop == nil {
+		return s.update(a, r, failed)
+	}
+	quoteCtx, cancel := context.WithTimeout(ctx, amazon.OrderTimeout(len(r.Order.Items)))
+	defer cancel()
+	quoted, err := s.shop.Quote(quoteCtx, a.pair(r.Order), r.Order.Items, r.Order.Delivery)
+	if err != nil {
+		if ctx.Err() != nil {
+			return nil
+		}
+		log.Printf("quote failed for order %s: %v", r.Order.ID, err)
+		return s.update(a, r, failed)
+	}
+	return s.db.Update(func(tx *bolt.Tx) error {
+		b := tx.Bucket(a.key)
+		current, err := get(b, r.Order.ID)
+		if err != nil {
+			return err
+		}
+		if current.Order.Status != quoting {
+			return conflict
+		}
+		r.Order.Quote = &quote{ID: rand.Text(), ExpiresAt: s.now().UTC().Add(lifetime), Quote: quoted}
+		return s.save(b, r, pending)
+	})
+}
+
 func (s *Server) place(ctx context.Context, a account, r *record) error {
-	if !s.live || s.stale(r.Order) {
+	if !s.live || s.stale(r.Order) || r.Order.Quote == nil {
 		return s.update(a, r, expired)
 	}
 	if err := s.update(a, r, placing); err != nil {
 		return err
 	}
-	ctx, cancel := context.WithTimeout(ctx, checkoutTimeout)
+	ctx, cancel := context.WithTimeout(ctx, amazon.OrderTimeout(len(r.Order.Items)))
 	defer cancel()
-	id, err := s.shop.Place(ctx, a.pair(r.Order), r.Order.Item)
+	id, err := s.shop.Place(ctx, a.pair(r.Order), r.Order.Items, r.Order.Quote.Quote)
 	if err != nil {
 		log.Printf("checkout failed for order %s: %v", r.Order.ID, err)
 		return s.update(a, r, review)
@@ -153,7 +188,7 @@ func (s *Server) status(ctx context.Context, p amazon.Pair, id string) (string, 
 	if s.shop == nil || !purchaseID.MatchString(id) {
 		return "", errors.New("browser and valid Amazon order ID required")
 	}
-	ctx, cancel := context.WithTimeout(ctx, checkoutTimeout)
+	ctx, cancel := context.WithTimeout(ctx, amazon.BaseTimeout)
 	defer cancel()
 	status, err := s.shop.Status(ctx, p, id)
 	if err == nil {

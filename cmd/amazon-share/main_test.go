@@ -2,7 +2,10 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"os"
@@ -11,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sonroyaalmerol/amazon-share/internal/amazon"
 	"github.com/sonroyaalmerol/amazon-share/internal/orders"
 )
 
@@ -48,6 +52,16 @@ func TestPreviewRejectsOldArity(t *testing.T) {
 	}
 }
 
+func TestPreviewRejectsExtraArgument(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.json")
+	writeExampleConfig(t, path)
+	order := writeOrderFile(t, `{"items":[{"asin":"B012345678","quantity":1}]}`)
+	err := run(t.Context(), path, []string{"preview", "1", " ", order, "extra"})
+	if err != errUsage {
+		t.Fatalf("want errUsage for a fifth preview argument, got %v", err)
+	}
+}
+
 func writeExampleConfig(t *testing.T, path string) string {
 	t.Helper()
 	example, err := os.ReadFile("../../config.example.json")
@@ -61,12 +75,107 @@ func writeExampleConfig(t *testing.T, path string) string {
 	return token
 }
 
+func writeOrderFile(t *testing.T, content string) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "order.json")
+	if err := os.WriteFile(path, []byte(content), 0600); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
 func TestPreviewRejectsBlankAddress(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "config.json")
 	writeExampleConfig(t, path)
-	err := run(t.Context(), path, []string{"preview", "1", " ", "B012345678"})
+	order := writeOrderFile(t, `{"items":[{"asin":"B012345678","quantity":1}]}`)
+	err := run(t.Context(), path, []string{"preview", "1", " ", order})
 	if !errors.Is(err, orders.ErrAddress) {
 		t.Fatalf("got %v, want address error", err)
+	}
+}
+
+func TestPreviewRejectsOldItemFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.json")
+	writeExampleConfig(t, path)
+	order := writeOrderFile(t, `{"asin":"B012345678"}`)
+	err := run(t.Context(), path, []string{"preview", "1", " ", order})
+	if !errors.Is(err, errOrderFile) {
+		t.Fatalf("want the old item file rejected with errOrderFile, got %v", err)
+	}
+}
+
+func TestPreviewRejectsTooManyLines(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.json")
+	writeExampleConfig(t, path)
+	items := make([]string, 11)
+	for i := range items {
+		items[i] = `{"asin":"B0123456` + fmt.Sprintf("%02d", i) + `","quantity":1}`
+	}
+	order := writeOrderFile(t, `{"items":[`+strings.Join(items, ",")+`]}`)
+	err := run(t.Context(), path, []string{"preview", "1", " ", order})
+	if !errors.Is(err, errOrderLines) {
+		t.Fatalf("want eleven lines rejected with errOrderLines, got %v", err)
+	}
+}
+
+func TestPreviewDecodesDeliveryChoices(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.json")
+	writeExampleConfig(t, path)
+	order := writeOrderFile(t, `{"items":[{"asin":"B012345678","quantity":1}],"delivery":[{"asins":["B012345678"],"label":"Tomorrow","price_cents":599}]}`)
+	err := run(t.Context(), path, []string{"preview", "1", " ", order})
+	if !errors.Is(err, orders.ErrAddress) {
+		t.Fatalf("want delivery choices decoded and validated, then the blank address rejected, got %v", err)
+	}
+}
+
+func TestPreviewRejectsUnknownDeliveryField(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.json")
+	writeExampleConfig(t, path)
+	order := writeOrderFile(t, `{"items":[{"asin":"B012345678","quantity":1}],"delivery":[{"asins":["B012345678"],"label":"Tomorrow","cost":599}]}`)
+	err := run(t.Context(), path, []string{"preview", "1", " ", order})
+	if !errors.Is(err, errOrderFile) {
+		t.Fatalf("want an unknown delivery field rejected with errOrderFile, got %v", err)
+	}
+}
+
+func TestPreviewRejectsInvalidDeliveryChoice(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.json")
+	writeExampleConfig(t, path)
+	for _, test := range []struct {
+		name      string
+		delivery  string
+		wantError error
+	}{
+		{"option for an ASIN not in the order", `[{"asins":["B012345679"],"label":"Tomorrow","price_cents":0}]`, errDeliveryChoices},
+		{"empty label", `[{"asins":["B012345678"],"label":"","price_cents":0}]`, errDeliveryChoices},
+		{"negative price", `[{"asins":["B012345678"],"label":"Tomorrow","price_cents":-1}]`, errDeliveryChoices},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			order := writeOrderFile(t, `{"items":[{"asin":"B012345678","quantity":1}],"delivery":`+test.delivery+`}`)
+			err := run(t.Context(), path, []string{"preview", "1", " ", order})
+			if !errors.Is(err, test.wantError) {
+				t.Fatalf("want %v for %s, got %v", test.wantError, test.name, err)
+			}
+		})
+	}
+}
+
+func TestExampleOrderFile(t *testing.T) {
+	f, err := os.Open("../../examples/order.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	var body struct {
+		Items []amazon.Line `json:"items"`
+	}
+	dec := json.NewDecoder(f)
+	dec.DisallowUnknownFields()
+	if dec.Decode(&body) != nil || dec.Decode(new(any)) != io.EOF {
+		t.Fatal("example order file does not decode as an order file")
+	}
+	if !amazon.ValidLines(body.Items) {
+		t.Fatal("example order file should hold valid order lines")
 	}
 }
 

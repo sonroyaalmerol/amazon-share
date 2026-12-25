@@ -1,15 +1,19 @@
 package amazon
 
 import (
+	"bufio"
 	"context"
 	_ "embed"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 	"syscall"
 	"time"
@@ -39,6 +43,51 @@ type Browser struct {
 	origin                  string
 	selectors               map[string]string
 	allowCanadianDollarSign bool
+	limits                  limits
+	attach                  func(ctx context.Context, id proto.TargetTargetID) (*rod.Page, error)
+	create                  func(ctx context.Context) (*proto.TargetCreateTargetResult, error)
+}
+
+type limits struct {
+	closeWait    time.Duration
+	shutdownWait time.Duration
+	tabOpenWait  time.Duration
+	step         time.Duration
+	poll         time.Duration
+	restore      time.Duration
+	moveBack     time.Duration
+	clear        time.Duration
+	order        time.Duration
+	quoteSettle  time.Duration
+	cardChange   time.Duration
+}
+
+const (
+	closeWait      = 10 * time.Second
+	shutdownWait   = 5 * time.Second
+	killWait       = 5 * time.Second
+	cleanupTimeout = 5 * time.Second
+	tabOpenTimeout = 10 * time.Second
+	launchTimeout  = 30 * time.Second
+	stepTimeout    = 15 * time.Second
+	pollInterval   = 200 * time.Millisecond
+	quoteSettle    = time.Second
+	cardChange     = 2 * time.Second
+)
+
+func valueOr(set, production time.Duration) time.Duration {
+	if set > 0 {
+		return set
+	}
+	return production
+}
+
+func (l limits) quoteSettleMs() int64 {
+	return valueOr(l.quoteSettle, quoteSettle).Milliseconds()
+}
+
+func (l limits) cardChangeMs() int64 {
+	return valueOr(l.cardChange, cardChange).Milliseconds()
 }
 
 func releaseProfile(lock *os.File) {
@@ -106,23 +155,78 @@ func Open(cfg Config, headed bool) (*Browser, error) {
 	if cfg.disableComponentUpdate {
 		l.Set("disable-component-update")
 	}
-	url, err := l.Launch()
+	pid, url, err := launchHexium(binary, l.FormatArgs())
 	if err != nil {
 		releaseProfile(lock)
 		return nil, err
 	}
 	client := rod.New().ControlURL(url).NoDefaultDevice()
 	if err := client.Connect(); err != nil {
-		l.Kill()
+		killHexium(pid)
 		releaseProfile(lock)
 		return nil, err
 	}
-	return &Browser{client: client, pid: l.PID(), lock: lock, origin: defaultOrigin, selectors: cfg.Selectors, allowCanadianDollarSign: cfg.AllowCanadianDollarSign}, nil
+	return &Browser{client: client, pid: pid, lock: lock, origin: defaultOrigin, selectors: cfg.Selectors, allowCanadianDollarSign: cfg.AllowCanadianDollarSign}, nil
+}
+
+func launchHexium(binary string, args []string) (int, string, error) {
+	cmd := exec.Command(binary, args...)
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true, Pdeathsig: syscall.SIGKILL}
+	stderr, err := cmd.StderrPipe()
+	if err != nil {
+		return 0, "", err
+	}
+	started := make(chan error, 1)
+	found := make(chan string, 1)
+	go func() {
+		runtime.LockOSThread()
+		if err := cmd.Start(); err != nil {
+			started <- err
+			return
+		}
+		started <- nil
+		reader := bufio.NewReader(stderr)
+		for {
+			line, err := reader.ReadString('\n')
+			if index := strings.Index(line, "ws://"); index >= 0 {
+				found <- strings.TrimSpace(line[index:])
+				break
+			}
+			if err != nil {
+				killHexium(cmd.Process.Pid)
+				break
+			}
+		}
+		close(found)
+		io.Copy(io.Discard, reader)
+		cmd.Wait()
+	}()
+	if err := <-started; err != nil {
+		return 0, "", err
+	}
+	timer := time.NewTimer(launchTimeout)
+	defer timer.Stop()
+	select {
+	case url := <-found:
+		if url != "" {
+			return cmd.Process.Pid, url, nil
+		}
+		return 0, "", errors.New("Hexium exited before it reported its DevTools address")
+	case <-timer.C:
+		killHexium(cmd.Process.Pid)
+		return 0, "", errors.New("Hexium did not report its DevTools address in time")
+	}
+}
+
+func killHexium(pid int) {
+	syscall.Kill(-pid, syscall.SIGKILL)
+	syscall.Kill(pid, syscall.SIGKILL)
 }
 
 func (b *Browser) Close() {
 	defer releaseProfile(b.lock)
-	shutdown := b.client.Timeout(5 * time.Second)
+	wait := valueOr(b.limits.shutdownWait, shutdownWait)
+	shutdown := b.client.Timeout(wait)
 	pages, err := shutdown.Pages()
 	if err != nil {
 		log.Print("Could not list Hexium tabs during shutdown")
@@ -132,31 +236,133 @@ func (b *Browser) Close() {
 			log.Print("Unable to close a Hexium tab")
 		}
 	}
-	if err := b.client.Timeout(5 * time.Second).Close(); err != nil {
+	if err := b.client.Timeout(wait).Close(); err != nil {
 		log.Print("Hexium did not acknowledge shutdown")
 	}
-	deadline := time.Now().Add(10 * time.Second)
+	if b.waitForExit(valueOr(b.limits.closeWait, closeWait)) {
+		return
+	}
+	log.Print("Hexium did not exit cleanly. Killing it. Check the saved session.")
+	if b.pid > 0 {
+		killHexium(b.pid)
+	}
+	if !b.waitForExit(killWait) {
+		log.Print("Hexium survived SIGKILL. Check the process list before the next run.")
+	}
+}
+
+func (b *Browser) waitForExit(limit time.Duration) bool {
+	deadline := time.Now().Add(limit)
 	for b.pid > 0 && syscall.Kill(b.pid, 0) == nil {
 		if time.Now().After(deadline) {
-			log.Print("Hexium did not exit cleanly. Check the saved session.")
-			return
+			return false
 		}
 		time.Sleep(25 * time.Millisecond)
+	}
+	return true
+}
+
+func (b *Browser) openTab(ctx context.Context, url string) (*rod.Page, error) {
+	limit := valueOr(b.limits.tabOpenWait, tabOpenTimeout)
+	deadline, expire := context.WithCancel(context.WithoutCancel(ctx))
+	timer := time.AfterFunc(limit, expire)
+	stop := context.AfterFunc(ctx, expire)
+	created := make(chan blankTab, 1)
+	go func() {
+		target, err := b.createBlankTab(context.WithoutCancel(ctx))
+		created <- blankTab{target: target, err: err}
+	}()
+	var tab blankTab
+	select {
+	case tab = <-created:
+	case <-deadline.Done():
+		go b.closeLateTab(created)
+		timer.Stop()
+		stop()
+		return nil, tabLimitError(ctx, errTabCreateLimit)
+	}
+	if tab.err != nil {
+		timer.Stop()
+		stop()
+		return nil, tab.err
+	}
+	page, err := b.attachPage(deadline, tab.target.TargetID)
+	timed := timer.Stop()
+	hooked := stop()
+	if !timed || !hooked {
+		go b.closeTarget(tab.target.TargetID)
+		return nil, tabLimitError(ctx, errTabAttachLimit)
+	}
+	if err != nil {
+		b.closeTarget(tab.target.TargetID)
+		return nil, err
+	}
+	page = page.Context(ctx)
+	if err := page.Navigate(url); err != nil {
+		(&session{page: page}).close()
+		return nil, err
+	}
+	return page, nil
+}
+
+var (
+	errTabCreateLimit = errors.New("creating a Hexium tab ran out of time")
+	errTabAttachLimit = errors.New("attaching to a Hexium tab ran out of time")
+)
+
+type blankTab struct {
+	target *proto.TargetCreateTargetResult
+	err    error
+}
+
+func tabLimitError(ctx context.Context, limit error) error {
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	return limit
+}
+
+func (b *Browser) createBlankTab(ctx context.Context) (*proto.TargetCreateTargetResult, error) {
+	if b.create != nil {
+		return b.create(ctx)
+	}
+	return proto.TargetCreateTarget{URL: "about:blank", BrowserContextID: b.client.BrowserContextID}.Call(b.client.Context(ctx))
+}
+
+func (b *Browser) attachPage(ctx context.Context, id proto.TargetTargetID) (*rod.Page, error) {
+	if b.attach != nil {
+		return b.attach(ctx, id)
+	}
+	return b.client.Context(ctx).PageFromTarget(id)
+}
+
+func (b *Browser) closeLateTab(created <-chan blankTab) {
+	tab := <-created
+	if tab.err == nil {
+		b.closeTarget(tab.target.TargetID)
+	}
+}
+
+func (b *Browser) closeTarget(id proto.TargetTargetID) {
+	ctx, cancel := context.WithTimeout(context.Background(), cleanupTimeout)
+	defer cancel()
+	if _, err := (proto.TargetCloseTarget{TargetID: id}).Call(b.client.Context(ctx)); err != nil {
+		log.Print("Unable to close a Hexium tab")
 	}
 }
 
 func (b *Browser) Login(ctx context.Context) error {
-	_, err := b.client.Context(ctx).Page(proto.TargetCreateTarget{URL: b.origin + "/gp/your-account/order-history"})
+	_, err := b.openTab(ctx, b.origin+"/gp/your-account/order-history")
 	return err
 }
 
 func (b *Browser) Cart(ctx context.Context) error {
-	_, err := b.client.Context(ctx).Page(proto.TargetCreateTarget{URL: b.origin + cartPath})
+	_, err := b.openTab(ctx, b.origin+cartPath)
 	return err
 }
 
 func (b *Browser) Check(ctx context.Context) (int, error) {
-	p, err := b.client.Context(ctx).Page(proto.TargetCreateTarget{URL: b.origin + cartPath})
+	p, err := b.openTab(ctx, b.origin+cartPath)
 	if err != nil {
 		return 0, errors.New("could not load Amazon.ca cart")
 	}
@@ -186,16 +392,48 @@ func (b *Browser) Check(ctx context.Context) (int, error) {
 //go:embed checkout.js
 var script string
 
+type cartRowRef struct {
+	RowID string `json:"row_id"`
+}
+
+type ownedRow struct {
+	cartRowRef
+	ASIN    string `json:"asin"`
+	Units   int    `json:"units"`
+	Base    int    `json:"base"`
+	Pending int    `json:"pending"`
+}
+
+type checkoutState struct {
+	Step                    string            `json:"step"`
+	Origin                  string            `json:"origin"`
+	Overrides               map[string]string `json:"overrides"`
+	Pair                    Pair              `json:"pair"`
+	Order                   string            `json:"order"`
+	AllowCanadianDollarSign bool              `json:"allowCanadianDollarSign"`
+	Lines                   []Line            `json:"lines"`
+	Owned                   []ownedRow        `json:"owned"`
+	Choices                 []Choice          `json:"choices"`
+	Quoted                  []Shipment        `json:"quoted"`
+	MaxTotalCents           int               `json:"maxTotalCents"`
+	Arg                     string            `json:"arg"`
+	QuoteSettleMs           int64             `json:"quoteSettleMs"`
+	CardChangeMs            int64             `json:"cardChangeMs"`
+}
+
 type session struct {
 	page          *rod.Page
 	browser       *Browser
 	pair          Pair
-	asin          string
+	lines         []Line
+	owned         []ownedRow
 	order         string
-	customization map[string]string
+	choices       []Choice
+	quoted        []Shipment
+	maxTotalCents int
 }
 
-func (s session) close() {
+func (s *session) close() {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	if err := s.page.Context(ctx).Close(); err != nil {
@@ -203,37 +441,89 @@ func (s session) close() {
 	}
 }
 
-func (s session) step(name string) (string, error) {
+func (s *session) step(name string) (string, error) {
 	return s.stepArg(name, "")
 }
 
-func (s session) stepArg(name, arg string) (string, error) {
-	ctx, cancel := context.WithTimeout(s.page.GetContext(), stepTimeout)
+type stepFailure struct {
+	step   string
+	thrown bool
+}
+
+func (e *stepFailure) Error() string {
+	return fmt.Sprintf("failed %s %v", e.step, errVerification)
+}
+
+func (e *stepFailure) Unwrap() error {
+	return errVerification
+}
+
+func (e *stepFailure) Is(target error) bool {
+	return e.thrown && target == errStepNotRun
+}
+
+type stepNotRun struct {
+	step     string
+	message  string
+	cause    error
+	maybeRan bool
+}
+
+func (e *stepNotRun) Error() string {
+	return e.message
+}
+
+func (e *stepNotRun) Unwrap() error {
+	return e.cause
+}
+
+func (e *stepNotRun) Is(target error) bool {
+	return target == errStepNotRun && !e.maybeRan
+}
+
+func (s *session) stepArg(name, arg string) (string, error) {
+	ctx, cancel := context.WithTimeout(s.page.GetContext(), valueOr(s.browser.limits.step, stepTimeout))
 	defer cancel()
 	p := s.page.Context(ctx)
 	for {
 		doc, err := p.Evaluate(rod.Eval("() => document").ByObject())
 		if err != nil {
 			if ctx.Err() != nil {
-				return "", fmt.Errorf("waiting for %s: %w", name, ctx.Err())
+				return "", &stepNotRun{step: name, message: fmt.Sprintf("waiting for %s: %v", name, ctx.Err()), cause: ctx.Err()}
 			}
-			return "", fmt.Errorf("cannot access %s page", name)
+			return "", &stepNotRun{step: name, message: fmt.Sprintf("cannot access %s page", name), cause: err}
 		}
-		result, err := p.Evaluate(rod.Eval(script, name, s.browser.origin, s.browser.selectors, s.pair, s.asin, s.order, s.browser.allowCanadianDollarSign, s.customization, arg).This(doc))
+		state := checkoutState{
+			Step:                    name,
+			Origin:                  s.browser.origin,
+			Overrides:               s.browser.selectors,
+			Pair:                    s.pair,
+			Order:                   s.order,
+			AllowCanadianDollarSign: s.browser.allowCanadianDollarSign,
+			Lines:                   s.lines,
+			Owned:                   s.owned,
+			Choices:                 s.choices,
+			Quoted:                  s.quoted,
+			MaxTotalCents:           s.maxTotalCents,
+			Arg:                     arg,
+			QuoteSettleMs:           s.browser.limits.quoteSettleMs(),
+			CardChangeMs:            s.browser.limits.cardChangeMs(),
+		}
+		result, err := p.Evaluate(rod.Eval(script, state).This(doc))
 		_ = p.Release(doc)
 		if err != nil {
 			if ctx.Err() != nil {
-				return "", fmt.Errorf("waiting for %s: %w", name, ctx.Err())
+				return "", &stepNotRun{step: name, message: fmt.Sprintf("waiting for %s: %v", name, ctx.Err()), cause: ctx.Err(), maybeRan: true}
 			}
-			return "", fmt.Errorf("failed %s %w", name, errVerification)
+			return "", &stepFailure{step: name, thrown: errors.As(err, new(*rod.EvalError))}
 		}
 		if value := result.Value.Str(); value != "" {
 			return value, nil
 		}
 		select {
 		case <-ctx.Done():
-			return "", fmt.Errorf("waiting for %s: %w", name, ctx.Err())
-		case <-time.After(200 * time.Millisecond):
+			return "", &stepNotRun{step: name, message: fmt.Sprintf("waiting for %s: %v", name, ctx.Err()), cause: ctx.Err()}
+		case <-time.After(valueOr(s.browser.limits.poll, pollInterval)):
 		}
 	}
 }
@@ -241,103 +531,508 @@ func (s session) stepArg(name, arg string) (string, error) {
 const (
 	defaultOrigin  = "https://www.amazon.ca"
 	profileLock    = ".browser.lock"
-	stepTimeout    = 15 * time.Second
-	cleanupTimeout = 3 * stepTimeout
+	BaseTimeout    = 2 * time.Minute
+	PerLineTimeout = time.Minute
 	cartPath       = "/gp/cart/view.html"
 	addressStep    = "address"
 	cardStep       = "card"
 	editAction     = "edit"
 )
 
-func (s session) clearCart(ctx context.Context) error {
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cleanupTimeout)
+func OrderTimeout(lines int) time.Duration {
+	if lines < 0 {
+		lines = 0
+	}
+	return BaseTimeout + time.Duration(lines)*PerLineTimeout
+}
+
+func timeoutLimit(set time.Duration, lines int) time.Duration {
+	return valueOr(set, OrderTimeout(lines))
+}
+
+type cartIncrementTarget struct {
+	cartRowRef
+	Want int `json:"want"`
+}
+
+func claimedUnits(own ownedRow, quantity int) int {
+	if own.Pending == 0 {
+		return own.Units
+	}
+	switch quantity {
+	case own.Units + own.Base + own.Pending:
+		return own.Units + own.Pending
+	case own.Units + own.Base:
+		return own.Units
+	default:
+		return 0
+	}
+}
+
+type cartDecrementTarget struct {
+	cartRowRef
+	Remaining int `json:"remaining"`
+}
+
+func (s *session) clearCart(ctx context.Context) error {
+	if len(s.owned) == 0 {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), timeoutLimit(s.browser.limits.clear, len(s.lines)))
 	defer cancel()
+	previous := s.page
 	s.page = s.page.Context(ctx)
+	defer func() { s.page = previous }()
 	if err := s.page.Navigate(s.browser.origin + cartPath); err != nil {
 		return err
 	}
-	if _, err := s.step("remove"); err != nil {
+	before, err := s.cartSnapshot(ctx)
+	if err != nil {
 		return err
+	}
+	byID := make(map[string]cartRow, len(before))
+	for _, row := range before {
+		byID[row.ID] = row
+	}
+	var failures []error
+	for index, own := range s.owned {
+		row, ok := byID[own.RowID]
+		if !ok {
+			continue
+		}
+		if index > 0 {
+			if err := s.page.Navigate(s.browser.origin + cartPath); err != nil {
+				failures = append(failures, err)
+				continue
+			}
+		}
+		if err := s.removeOwnedUnits(own, row); err != nil {
+			failures = append(failures, err)
+		}
+	}
+	if len(failures) > 0 {
+		rereadCtx, rereadCancel := context.WithTimeout(context.WithoutCancel(ctx), timeoutLimit(s.browser.limits.clear, len(s.lines)))
+		defer rereadCancel()
+		s.page = s.page.Context(rereadCtx)
+		if err := s.page.Navigate(s.browser.origin + cartPath); err != nil {
+			failures = append(failures, err)
+			return errors.Join(failures...)
+		}
+		after, err := s.cartSnapshot(rereadCtx)
+		if err != nil {
+			failures = append(failures, err)
+			return errors.Join(failures...)
+		}
+		if still := leftoverASINs(before, after, s.owned); len(still) > 0 {
+			return &cartLeftover{ASINs: still, Err: errors.Join(failures...)}
+		}
+		return nil
 	}
 	if err := s.page.Navigate(s.browser.origin + cartPath); err != nil {
 		return err
 	}
-	return s.cartLineGone(ctx)
+	after, err := s.cartSnapshot(ctx)
+	if err != nil {
+		return err
+	}
+	return verifyCleared(before, after, s.owned)
 }
 
-func (s session) releaseCart(ctx context.Context, remembered []string, err error) error {
+func (s *session) removeOwnedUnits(own ownedRow, row cartRow) error {
+	claimed := claimedUnits(own, row.Quantity)
+	if claimed == 0 {
+		return nil
+	}
+	if row.Quantity <= claimed {
+		value, err := json.Marshal(cartRowRef{own.RowID})
+		if err != nil {
+			return err
+		}
+		_, err = s.stepArg("cartRemoveRow", string(value))
+		return err
+	}
+	value, err := json.Marshal(cartDecrementTarget{cartRowRef{own.RowID}, row.Quantity - claimed})
+	if err != nil {
+		return err
+	}
+	_, err = s.stepArg("cartDecrement", string(value))
+	return err
+}
+
+type cartLeftover struct {
+	ASINs []string
+	Err   error
+}
+
+func (e *cartLeftover) Error() string {
+	return e.Err.Error()
+}
+
+func (e *cartLeftover) Unwrap() error {
+	return e.Err
+}
+
+func leftoverASINs(before, after []cartRow, owned []ownedRow) []string {
+	beforeByID := make(map[string]cartRow, len(before))
+	for _, row := range before {
+		beforeByID[row.ID] = row
+	}
+	afterByID := make(map[string]cartRow, len(after))
+	for _, row := range after {
+		afterByID[row.ID] = row
+	}
+	seen := make(map[string]bool, len(owned))
+	var still []string
+	record := func(asin string) {
+		if !seen[asin] {
+			seen[asin] = true
+			still = append(still, asin)
+		}
+	}
+	for _, own := range owned {
+		original, existed := beforeByID[own.RowID]
+		got, present := afterByID[own.RowID]
+		if !present {
+			continue
+		}
+		claimed := claimedUnits(own, original.Quantity)
+		if !existed || claimed == 0 || original.Quantity <= claimed || got.Quantity != original.Quantity-claimed {
+			record(own.ASIN)
+		}
+	}
+	return still
+}
+
+func verifyCleared(before, after []cartRow, owned []ownedRow) error {
+	still := leftoverASINs(before, after, owned)
+	if len(still) > 0 {
+		return &cartLeftover{
+			ASINs: still,
+			Err:   fmt.Errorf("%w: item %s is still in the active cart", errVerification, strings.Join(still, ", ")),
+		}
+	}
+	return nil
+}
+
+func (s *session) ownedASINs() []string {
+	seen := make(map[string]bool, len(s.owned))
+	var asins []string
+	for _, own := range s.owned {
+		if !seen[own.ASIN] {
+			seen[own.ASIN] = true
+			asins = append(asins, own.ASIN)
+		}
+	}
+	return asins
+}
+
+type cartNotCleared struct {
+	ASINs []string
+	Err   error
+}
+
+func (e *cartNotCleared) Error() string {
+	return fmt.Sprintf("%v %s: %v", errCartNotCleared, strings.Join(e.ASINs, ", "), e.Err)
+}
+
+func (e *cartNotCleared) Unwrap() []error {
+	return []error{errCartNotCleared, e.Err}
+}
+
+type savedCart struct {
+	rows     []savedCartRow
+	original []string
+}
+
+func (s *session) releaseCart(ctx context.Context, remembered []string, saved savedCart, err error) error {
 	if cleanupErr := s.clearCart(ctx); cleanupErr != nil {
-		err = errors.Join(err, fmt.Errorf("%w %s: %w", errCartNotCleared, s.asin, cleanupErr))
+		asins := s.ownedASINs()
+		var leftover *cartLeftover
+		if errors.As(cleanupErr, &leftover) && len(leftover.ASINs) > 0 {
+			asins = leftover.ASINs
+		}
+		err = errors.Join(err, &cartNotCleared{ASINs: asins, Err: cleanupErr})
 	}
-	return s.restoreCart(ctx, remembered, err)
+	return s.restoreCart(ctx, remembered, saved, err)
 }
 
-func (s session) restoreCart(ctx context.Context, remembered []string, err error) error {
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cleanupTimeout)
-	defer cancel()
-	if restoreErr := s.cartRestore(ctx, remembered); restoreErr != nil {
-		return errors.Join(err, fmt.Errorf("cart selection not restored: %w", restoreErr))
+func (s *session) restoreCart(ctx context.Context, remembered []string, saved savedCart, err error) error {
+	restoreCtx, restoreCancel := context.WithTimeout(context.WithoutCancel(ctx), timeoutLimit(s.browser.limits.restore, len(s.lines)))
+	defer restoreCancel()
+	if restoreErr := s.cartRestore(restoreCtx, remembered); restoreErr != nil {
+		err = errors.Join(err, fmt.Errorf("cart selection not restored: %w", restoreErr))
+	}
+	moveCtx, moveCancel := context.WithTimeout(context.WithoutCancel(ctx), timeoutLimit(s.browser.limits.moveBack, len(s.lines)))
+	defer moveCancel()
+	kept, moveErr := s.cartMoveBack(moveCtx, saved)
+	if len(kept) > 0 {
+		err = errors.Join(err, &keptSavedRows{ASINs: kept})
+	}
+	if moveErr != nil {
+		err = errors.Join(err, moveErr)
 	}
 	return err
 }
 
 var (
-	orderID           = regexp.MustCompile(`^[0-9]{3}-[0-9]{7}-[0-9]{7}$`)
-	productID         = regexp.MustCompile(`^[A-Z0-9]{10}$`)
-	errProfileLocked  = errors.New("Hexium profile is in use by another amazon-share process")
-	errCartNotCleared = errors.New("shared cart still holds item")
-	errVerification   = errors.New("verification")
+	orderID              = regexp.MustCompile(`^[0-9]{3}-[0-9]{7}-[0-9]{7}$`)
+	productID            = regexp.MustCompile(`^[A-Z0-9]{10}$`)
+	errProfileLocked     = errors.New("Hexium profile is in use by another amazon-share process")
+	errCartNotCleared    = errors.New("shared cart still holds item")
+	errSavedNotRestored  = errors.New("saved cart rows not restored")
+	errSavedUnidentified = errors.New("saved cart row not identified")
+	errVerification      = errors.New("verification")
+	errCartMayHold       = errors.New("cart may still hold item")
+	errQuoteRequired     = errors.New("confirmed quote required")
+	errNotSubmitted      = errors.New("purchase not submitted")
+	errStepNotRun        = errors.New("step action not run")
+	errOutsideRowTicked  = fmt.Errorf("%w: a cart row outside the order is ticked before submit", errVerification)
+	errOrderRowQuantity  = fmt.Errorf("%w: an order row has another quantity before submit", errVerification)
+	errOrderRowUnticked  = fmt.Errorf("%w: an order row is not ticked before submit", errVerification)
 )
 
-func (b *Browser) Place(ctx context.Context, pair Pair, item Item) (string, error) {
-	return b.checkout(ctx, pair, item, true)
-}
+type checkoutAction bool
 
-func (b *Browser) Preview(ctx context.Context, pair Pair, item Item) error {
-	_, err := b.checkout(ctx, pair, item, false)
-	return err
-}
+const (
+	quoteOnly     checkoutAction = false
+	purchaseOrder checkoutAction = true
+)
 
-func (b *Browser) checkout(ctx context.Context, pair Pair, item Item, purchase bool) (string, error) {
-	if !item.Valid() || pair.Address == "" || pair.Card == "" {
+func (b *Browser) Place(ctx context.Context, pair Pair, lines []Line, confirmed Quote) (string, error) {
+	if confirmed.TotalCents <= 0 || len(confirmed.Shipments) == 0 {
+		return "", errQuoteRequired
+	}
+	choices := make([]Choice, 0, len(confirmed.Shipments))
+	for _, shipment := range confirmed.Shipments {
+		if len(shipment.Options) == 0 && shipment.Selected.Label == "" {
+			continue
+		}
+		choices = append(choices, Choice{ASINs: shipment.ASINs, Option: shipment.Selected})
+	}
+	if !ValidChoices(lines, choices) {
 		return "", errors.New("invalid order parameters")
 	}
-	p, err := b.client.Context(ctx).Page(proto.TargetCreateTarget{URL: b.origin + cartPath})
+	if err := confirmed.Match(choices); err != nil {
+		return "", fmt.Errorf("%w: %w", errVerification, err)
+	}
+	return b.checkout(ctx, pair, lines, choices, confirmed.Shipments, confirmed.TotalCents, purchaseOrder)
+}
+
+func (b *Browser) Quote(ctx context.Context, pair Pair, lines []Line, choices []Choice) (Quote, error) {
+	value, err := b.checkout(ctx, pair, lines, choices, nil, 0, quoteOnly)
+	if err != nil {
+		return Quote{}, err
+	}
+	var quote Quote
+	if err := json.Unmarshal([]byte(value), &quote); err != nil {
+		return Quote{}, fmt.Errorf("%w: quote payload", errVerification)
+	}
+	if err := quote.Match(choices); err != nil {
+		return Quote{}, fmt.Errorf("%w: %w", errVerification, err)
+	}
+	return quote, nil
+}
+
+func (b *Browser) checkout(ctx context.Context, pair Pair, lines []Line, choices []Choice, quoted []Shipment, maxTotalCents int, action checkoutAction) (string, error) {
+	if !ValidLines(lines) || pair.Address == "" || pair.Card == "" || !ValidChoices(lines, choices) {
+		return "", errors.New("invalid order parameters")
+	}
+	p, err := b.openTab(ctx, b.origin+cartPath)
 	if err != nil {
 		return "", err
 	}
-	s := session{page: p, browser: b, pair: pair, asin: item.ASIN, customization: item.Customization}
+	s := session{page: p, browser: b, pair: pair, lines: lines, choices: choices, quoted: quoted, maxTotalCents: maxTotalCents}
 	defer s.close()
-	if err = s.cartSave(ctx); err != nil {
-		return "", err
-	}
-	if err = s.page.Navigate(b.origin + "/dp/" + item.ASIN); err != nil {
-		return "", err
-	}
-	if err = s.addItem(item); err != nil {
-		return "", s.releaseCart(ctx, nil, err)
-	}
-	remembered, err := s.selectOwnLine(ctx)
+	saved, err := s.cartSave(ctx)
 	if err != nil {
-		return "", s.releaseCart(ctx, remembered, err)
+		return "", s.restoreCart(ctx, nil, saved, err)
 	}
-	if err = s.review(); err != nil {
-		return "", s.releaseCart(ctx, remembered, err)
+	for _, line := range lines {
+		if err = s.addLine(ctx, line); err != nil {
+			return "", s.releaseCart(ctx, nil, saved, err)
+		}
 	}
-	if !purchase {
-		return "", s.releaseCart(ctx, remembered, nil)
+	remembered, err := s.cartSelect(ctx)
+	if err != nil {
+		return "", s.releaseCart(ctx, remembered, saved, err)
+	}
+	quote, err := s.review()
+	if err != nil {
+		return "", s.releaseCart(ctx, remembered, saved, err)
+	}
+	if err := s.cartTicksOwned(ctx); err != nil {
+		return "", s.releaseCart(ctx, remembered, saved, errors.Join(errNotSubmitted, err))
+	}
+	if action == quoteOnly {
+		if err := s.releaseCart(ctx, remembered, saved, nil); err != nil {
+			return "", err
+		}
+		return quote, nil
 	}
 	id, err := s.submit()
-	if err != nil {
-		return "", s.restoreCart(ctx, remembered, err)
+	if errors.Is(err, errNotSubmitted) {
+		return "", s.releaseCart(ctx, remembered, saved, err)
 	}
-	if restoreErr := s.restoreCart(ctx, remembered, nil); restoreErr != nil {
+	if err != nil {
+		return "", s.restoreCart(ctx, remembered, saved, err)
+	}
+	if restoreErr := s.restoreCart(ctx, remembered, saved, nil); restoreErr != nil {
 		log.Printf("Order placed, but %v", restoreErr)
 	}
 	return id, nil
 }
 
-func (s session) addItem(item Item) error {
+func (s *session) addLine(ctx context.Context, line Line) error {
+	before, err := s.cartSnapshot(ctx)
+	if err != nil {
+		return err
+	}
+	known := make(map[string]int, len(before))
+	for _, row := range before {
+		known[row.ID] = row.Quantity
+	}
+	if err := s.page.Navigate(s.browser.origin + "/dp/" + line.ASIN); err != nil {
+		return err
+	}
+	if err := s.addItem(line.Item); err != nil {
+		return errors.Join(err, s.recordAdded(ctx, line.ASIN, known))
+	}
+	if err := s.page.Navigate(s.browser.origin + cartPath); err != nil {
+		return errors.Join(err, s.recordAdded(ctx, line.ASIN, known))
+	}
+	rows, err := s.cartSnapshot(ctx)
+	if err != nil {
+		return errors.Join(err, s.recordAdded(ctx, line.ASIN, known))
+	}
+	if err := s.claimAdded(rows, line.ASIN, known); err != nil {
+		return err
+	}
+	return s.raiseQuantity(ctx, line, len(s.owned)-1)
+}
+
+func (s *session) claimAdded(rows []cartRow, asin string, known map[string]int) error {
+	own, added, err := identifyAdded(rows, asin, known)
+	if added {
+		s.owned = append(s.owned, own)
+	}
+	if err != nil && !added {
+		return errors.Join(err, &cartMayHold{ASIN: asin})
+	}
+	return err
+}
+
+func identifyAdded(rows []cartRow, asin string, known map[string]int) (ownedRow, bool, error) {
+	var fresh, merged []cartRow
+	for _, row := range rows {
+		if row.ASIN != asin {
+			continue
+		}
+		if known[row.ID] == 0 {
+			fresh = append(fresh, row)
+		} else if row.Quantity == known[row.ID]+1 {
+			merged = append(merged, row)
+		}
+	}
+	if len(fresh) == 1 {
+		return ownedRow{cartRowRef: cartRowRef{fresh[0].ID}, ASIN: asin, Units: 1}, true, nil
+	}
+	if len(fresh) == 0 && len(merged) == 1 {
+		return ownedRow{cartRowRef: cartRowRef{merged[0].ID}, ASIN: asin, Units: 1}, true, &cartMerged{ASIN: asin}
+	}
+	return ownedRow{}, false, fmt.Errorf("%w: want one new cart line of %s, got %d", errVerification, asin, len(fresh))
+}
+
+func (s *session) recordAdded(ctx context.Context, asin string, known map[string]int) error {
+	loadCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), timeoutLimit(s.browser.limits.order, len(s.lines)))
+	defer cancel()
+	previous := s.page
+	s.page = s.page.Context(loadCtx)
+	defer func() { s.page = previous }()
+	if err := s.page.Navigate(s.browser.origin + cartPath); err != nil {
+		return errors.Join(err, &cartMayHold{ASIN: asin})
+	}
+	rows, err := s.cartSnapshot(loadCtx)
+	if err != nil {
+		return errors.Join(err, &cartMayHold{ASIN: asin})
+	}
+	return s.claimAdded(rows, asin, known)
+}
+
+type cartMayHold struct {
+	ASIN string
+}
+
+func (e *cartMayHold) Error() string {
+	return fmt.Sprintf("%v: %s", errCartMayHold, e.ASIN)
+}
+
+func (e *cartMayHold) Unwrap() error {
+	return errCartMayHold
+}
+
+type cartMerged struct {
+	ASIN string
+}
+
+func (e *cartMerged) Error() string {
+	return fmt.Sprintf("%v: adding %s merged into an existing cart line", errVerification, e.ASIN)
+}
+
+func (e *cartMerged) Unwrap() error {
+	return errVerification
+}
+
+func (s *session) raiseQuantity(ctx context.Context, line Line, index int) error {
+	own := &s.owned[index]
+	if own.Units >= line.Quantity {
+		return nil
+	}
+	rows, err := s.cartSnapshot(ctx)
+	if err != nil {
+		return err
+	}
+	base := -1
+	for _, row := range rows {
+		if row.ID == own.RowID && row.ASIN == line.ASIN && row.Quantity >= own.Units {
+			base = row.Quantity - own.Units
+		}
+	}
+	if base < 0 {
+		return fmt.Errorf("%w: cart line of %s does not hold the added units", errVerification, line.ASIN)
+	}
+	for own.Units < line.Quantity {
+		own.Base = base
+		own.Pending++
+		value, err := json.Marshal(cartIncrementTarget{cartRowRef{own.RowID}, own.Units + own.Base + own.Pending})
+		if err != nil {
+			return err
+		}
+		if _, err := s.stepArg("cartIncrement", string(value)); err != nil {
+			return err
+		}
+		own.Units++
+		own.Pending = 0
+	}
+	if err := s.page.Navigate(s.browser.origin + cartPath); err != nil {
+		return err
+	}
+	rows, err = s.cartSnapshot(ctx)
+	if err != nil {
+		return err
+	}
+	var matching []cartRow
+	for _, row := range rows {
+		if row.ASIN == line.ASIN {
+			matching = append(matching, row)
+		}
+	}
+	if len(matching) != 1 || matching[0].ID != s.owned[index].RowID || matching[0].Quantity != line.Quantity {
+		return fmt.Errorf("%w: cart line of %s did not reach quantity %d", errVerification, line.ASIN, line.Quantity)
+	}
+	return nil
+}
+
+func (s *session) addItem(item Item) error {
 	if item.AcceptTerms || len(item.Variant) > 0 {
 		if _, err := s.configure(item, true); err != nil {
 			return err
@@ -346,50 +1041,71 @@ func (s session) addItem(item Item) error {
 	if item.AcceptTerms {
 		return s.page.Navigate(s.browser.origin + cartPath)
 	}
-	_, err := s.step("add")
+	_, err := s.stepArg("add", item.ASIN)
 	return err
 }
 
-func (s session) selectOwnLine(ctx context.Context) ([]string, error) {
-	if err := s.page.Navigate(s.browser.origin + cartPath); err != nil {
-		return nil, err
-	}
-	rows, err := s.cartSnapshot(ctx)
-	if err != nil {
-		return nil, err
-	}
-	var ours []cartRow
-	for _, row := range rows {
-		if row.ASIN == s.asin {
-			ours = append(ours, row)
-		}
-	}
-	if len(ours) != 1 {
-		return nil, fmt.Errorf("%w: want one cart line of %s, got %d", errVerification, s.asin, len(ours))
-	}
-	return s.cartSelect(ctx, ours[0].ID)
-}
-
-func (s session) review() error {
+func (s *session) review() (string, error) {
 	for _, step := range []string{"checkout", addressStep, cardStep} {
 		action, err := s.step(step)
 		if err != nil {
-			return err
+			return "", err
 		}
 		if action == editAction {
 			for _, suffix := range []string{"Choose", "Apply", "Verify"} {
 				if _, err := s.step(step + suffix); err != nil {
-					return err
+					return "", err
 				}
 			}
 		}
 	}
-	_, err := s.step("preview")
-	return err
+	return s.step("preview")
 }
 
-func (s session) submit() (string, error) {
+func (s *session) cartTicksOwned(ctx context.Context) error {
+	p, err := s.browser.openTab(ctx, s.browser.origin+cartPath)
+	if err != nil {
+		return fmt.Errorf("%w: cart unreadable before submit: %w", errVerification, err)
+	}
+	tab := *s
+	tab.page = p
+	defer tab.close()
+	rows, err := tab.cartSnapshot(ctx)
+	if err != nil {
+		return fmt.Errorf("%w: cart unreadable before submit: %w", errVerification, err)
+	}
+	return checkTicksOwned(rows, s.owned)
+}
+
+func checkTicksOwned(rows []cartRow, owned []ownedRow) error {
+	want := make(map[string]int, len(owned))
+	for _, own := range owned {
+		want[own.RowID] = own.Units
+	}
+	for _, row := range rows {
+		if !row.Ticked {
+			continue
+		}
+		units, ok := want[row.ID]
+		if !ok {
+			return errOutsideRowTicked
+		}
+		if units != row.Quantity {
+			return errOrderRowQuantity
+		}
+		delete(want, row.ID)
+	}
+	if len(want) > 0 {
+		return errOrderRowUnticked
+	}
+	return nil
+}
+
+func (s *session) submit() (string, error) {
 	if _, err := s.step("submit"); err != nil {
+		if errors.Is(err, errStepNotRun) {
+			return "", errors.Join(errNotSubmitted, err)
+		}
 		return "", err
 	}
 	id, err := s.step("confirmation")
@@ -403,7 +1119,7 @@ func (b *Browser) Status(ctx context.Context, pair Pair, amazonID string) (strin
 	if !orderID.MatchString(amazonID) || pair.Card == "" {
 		return "", errors.New("invalid tracking parameters")
 	}
-	p, err := b.client.Context(ctx).Page(proto.TargetCreateTarget{URL: b.origin + "/gp/your-account/order-details?orderID=" + amazonID})
+	p, err := b.openTab(ctx, b.origin+"/gp/your-account/order-details?orderID="+amazonID)
 	if err != nil {
 		return "", err
 	}
