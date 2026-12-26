@@ -674,15 +674,24 @@ func (o order) addressProblem(lang language) string {
 	return strings.Join(append(lines, "", lang.text("Just send me the number.")), "\n")
 }
 
-// retryAddress puts a failed order back in the cart so only the address is asked again.
-func (c *conversation) retryAddress(o order) bool {
-	if o.Status != "failed" || o.Problem != "address" || len(o.Items) == 0 ||
+// retry puts an order whose total failed back in the cart. Only the address is
+// asked again when that was the problem. Nothing was bought at this stage.
+func (c *conversation) retry(o order) bool {
+	if o.Status != "failed" || len(o.Items) == 0 ||
 		c.active != o.ID && (c.active != "" || len(c.draft.Items) > 0) {
 		return false
 	}
 	c.active = ""
 	c.clearDraft()
 	c.draft.Items = o.Items
+	if o.Problem != "address" {
+		c.draft.Address = o.Address
+		c.step = askPrice
+		if o.Address == "" {
+			c.step = askAddress
+		}
+		return true
+	}
 	if len(o.Matches) > 0 {
 		c.addresses = o.Matches
 		c.matches = o.Matches
@@ -690,6 +699,8 @@ func (c *conversation) retryAddress(o order) bool {
 	c.step = askAddress
 	return true
 }
+
+const tryAgain = "Amazon wouldn't give me a total just now, sorry. Nothing was bought and your cart is still here. Want me to try again? If it keeps happening, the person who runs this Amazon account may need to check it."
 
 func (c *conversation) clearDraft() {
 	c.assumed = false

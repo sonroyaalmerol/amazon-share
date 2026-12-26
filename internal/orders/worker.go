@@ -161,9 +161,12 @@ func (s *Server) quote(ctx context.Context, a account, r *record) error {
 	if s.shop == nil {
 		return s.update(a, r, failed)
 	}
-	quoteCtx, cancel := context.WithTimeout(ctx, amazon.OrderTimeout(len(r.Order.Items)))
-	defer cancel()
-	quoted, err := s.shop.Quote(quoteCtx, a.pair(r.Order), r.Order.Items, r.Order.Delivery)
+	quoted, err := s.requestQuote(ctx, a, r)
+	// A quote never buys anything, so one more try is safe when Amazon was slow.
+	if err != nil && ctx.Err() == nil && amazon.Retryable(err) && !s.stale(r.Order) {
+		log.Printf("retrying quote for order %s: %v", r.Order.ID, err)
+		quoted, err = s.requestQuote(ctx, a, r)
+	}
 	if err != nil {
 		if ctx.Err() != nil {
 			return nil
@@ -197,6 +200,12 @@ func (s *Server) quote(ctx context.Context, a account, r *record) error {
 		r.Order.Quote = &quote{ID: rand.Text(), ExpiresAt: s.now().UTC().Add(lifetime), Quote: quoted}
 		return s.save(b, r, pending)
 	})
+}
+
+func (s *Server) requestQuote(ctx context.Context, a account, r *record) (amazon.Quote, error) {
+	ctx, cancel := context.WithTimeout(ctx, amazon.OrderTimeout(len(r.Order.Items)))
+	defer cancel()
+	return s.shop.Quote(ctx, a.pair(r.Order), r.Order.Items, r.Order.Delivery)
 }
 
 func (s *Server) place(ctx context.Context, a account, r *record) error {

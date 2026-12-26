@@ -60,8 +60,11 @@ func (c *conversation) status(ctx context.Context, id string) string {
 		return c.lang.text(unavailable)
 	}
 	c.last = id
-	if c.retryAddress(o) {
-		return o.addressProblem(c.lang)
+	if c.retry(o) {
+		if o.Problem == "address" {
+			return o.addressProblem(c.lang)
+		}
+		return c.lang.text(tryAgain)
 	}
 	header := o.name(c.lang) + ": " + c.lang.status(o.Status)
 	if o.Status != "pending" && o.Status != "quoting" {
@@ -74,7 +77,7 @@ func (c *conversation) status(ctx context.Context, id string) string {
 		case "review":
 			text += "\n" + c.lang.text("Please ask the person who runs this Amazon account to check it. Don't order it again yet.")
 		case "failed":
-			text += "\n" + c.lang.text("Please ask the person who runs this Amazon account before trying again.")
+			text += "\n" + c.lang.text("Nothing was bought. Send me the link again if you still want it.")
 		}
 		if c.active != "" {
 			text += "\n\n" + c.waiting()

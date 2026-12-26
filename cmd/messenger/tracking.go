@@ -60,7 +60,9 @@ func orderNotifications(chats map[string]*conversation, send func(context.Contex
 	return func(ctx context.Context, sender string, event orderEvent, text string) error {
 		chat := chats[sender]
 		if chat != nil {
-			chat.retryAddress(event.Order)
+			if chat.retry(event.Order) && event.Order.Problem != "address" {
+				return send(ctx, sender, chat.lang.text(tryAgain))
+			}
 		}
 		if chat == nil || chat.active != event.Order.ID || event.Order.Status != "pending" {
 			return send(ctx, sender, text)
@@ -161,7 +163,7 @@ func (e orderEvent) notification(lang language) (string, bool) {
 		if o.Problem == "address" {
 			return o.addressProblem(lang), true
 		}
-		return lang.format("%s: Sorry, this didn't go through. Please ask the person who runs this Amazon account before trying again.", name), true
+		return lang.format("%s: Sorry, I couldn't get a total from Amazon. Nothing was bought. Send me the link again to retry.", name), true
 	case "expired":
 		return lang.format("%s: You didn't answer in time, so I let it go. Nothing was bought. Send me the link again if you still want it.", name), true
 	case "delivered", "partially_delivered", "cancelled":

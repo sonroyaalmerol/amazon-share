@@ -75,6 +75,7 @@ const (
 	tabOpenTimeout  = 10 * time.Second
 	launchTimeout   = 30 * time.Second
 	stepTimeout     = 15 * time.Second
+	checkoutTimeout = 45 * time.Second
 	clearRereads    = 4
 	clearRereadWait = time.Second
 	quoteSettle     = time.Second
@@ -526,11 +527,52 @@ func (e *stepNotRun) Unwrap() error {
 }
 
 func (e *stepNotRun) Is(target error) bool {
-	return target == errStepNotRun && !e.maybeRan
+	return target == ErrPageStuck || target == errStepNotRun && !e.maybeRan
+}
+
+// timeoutFor gives checkout pages longer because Amazon builds them slowly,
+// above all with several items.
+func timeoutFor(step string) time.Duration {
+	for _, prefix := range []string{"checkout", addressStep, cardStep, "preview", "submit", "confirmation"} {
+		if strings.HasPrefix(step, prefix) {
+			return checkoutTimeout
+		}
+	}
+	return stepTimeout
+}
+
+// pageState describes a stuck page for the log, with digits masked and without
+// addresses, names or cards.
+func (s *session) pageState() string {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(s.page.GetContext()), 2*time.Second)
+	defer cancel()
+	result, err := s.page.Context(ctx).Eval(`() => JSON.stringify({
+		waiting: window.amazonShareWaiting ?? '',
+		path: location.pathname.replace(/\d/g, '#').slice(0, 120),
+		ready: document.readyState,
+	})`)
+	if err != nil {
+		return "page not readable"
+	}
+	return result.Value.Str()
+}
+
+// Retryable reports whether a quote ran into a slow or unexpected page and left
+// the shared cart as it was, so it is safe to try again.
+func Retryable(err error) bool {
+	if !errors.Is(err, ErrPageStuck) {
+		return false
+	}
+	for _, dirty := range []error{errCartNotCleared, errCartMayHold, errSavedNotRestored, errSavedUnidentified, errCartNotRestored} {
+		if errors.Is(err, dirty) {
+			return false
+		}
+	}
+	return true
 }
 
 func (s *session) stepArg(name, arg string) (string, error) {
-	ctx, cancel := context.WithTimeout(s.page.GetContext(), valueOr(s.browser.limits.step, stepTimeout))
+	ctx, cancel := context.WithTimeout(s.page.GetContext(), valueOr(s.browser.limits.step, timeoutFor(name)))
 	defer cancel()
 	p := s.page.Context(ctx)
 	state := checkoutState{
@@ -552,6 +594,9 @@ func (s *session) stepArg(name, arg string) (string, error) {
 	}
 	deadline, _ := ctx.Deadline()
 	timedOut := func(cause error, maybeRan bool) error {
+		if errors.Is(cause, context.DeadlineExceeded) {
+			log.Printf("Amazon page stuck at %s: %s", name, s.pageState())
+		}
 		return &stepNotRun{step: name, message: fmt.Sprintf("waiting for %s: %v", name, cause), cause: cause, maybeRan: maybeRan}
 	}
 	for {
@@ -850,7 +895,7 @@ func (s *session) restoreCart(ctx context.Context, remembered []string, saved sa
 	restoreCtx, restoreCancel := context.WithTimeout(context.WithoutCancel(ctx), timeoutLimit(s.browser.limits.restore, len(s.lines)))
 	defer restoreCancel()
 	if restoreErr := s.cartRestore(restoreCtx, remembered); restoreErr != nil {
-		err = errors.Join(err, fmt.Errorf("cart selection not restored: %w", restoreErr))
+		err = errors.Join(err, fmt.Errorf("%w: %w", errCartNotRestored, restoreErr))
 	}
 	moveCtx, moveCancel := context.WithTimeout(context.WithoutCancel(ctx), timeoutLimit(s.browser.limits.moveBack, len(s.lines)))
 	defer moveCancel()
@@ -868,9 +913,12 @@ var (
 	orderID   = regexp.MustCompile(`^[0-9]{3}-[0-9]{7}-[0-9]{7}$`)
 	productID = regexp.MustCompile(`^[A-Z0-9]{10}$`)
 	// ErrAddressUnmatched means the requested address fits no saved address, or several.
-	ErrAddressUnmatched  = errors.New("no single saved address matches")
+	ErrAddressUnmatched = errors.New("no single saved address matches")
+	// ErrPageStuck means an Amazon page did not get ready in time.
+	ErrPageStuck         = errors.New("Amazon page did not get ready")
 	errProfileLocked     = errors.New("Hexium profile is in use by another amazon-share process")
 	errCartNotCleared    = errors.New("shared cart still holds item")
+	errCartNotRestored   = errors.New("cart selection not restored")
 	errSavedNotRestored  = errors.New("saved cart rows not restored")
 	errSavedUnidentified = errors.New("saved cart row not identified")
 	errVerification      = errors.New("verification")

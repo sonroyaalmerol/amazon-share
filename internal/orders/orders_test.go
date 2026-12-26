@@ -70,6 +70,7 @@ type shop struct {
 	fail      bool
 	mismatch  bool
 	quoteErr  bool
+	slow      int
 	resolved  string
 	noAddress bool
 	quoteHang bool
@@ -96,6 +97,9 @@ func (s *shop) Quote(ctx context.Context, p amazon.Pair, lines []amazon.Line, ch
 	if s.quoteHang {
 		<-ctx.Done()
 		return amazon.Quote{}, ctx.Err()
+	}
+	if s.quotes <= s.slow {
+		return amazon.Quote{}, amazon.ErrPageStuck
 	}
 	if s.noAddress {
 		return amazon.Quote{}, &amazon.AddressError{Matches: []string{"Pat 1 Main", "Lee 1 Main"}, Saved: 5}
@@ -720,6 +724,21 @@ func TestUnmatchedAddressIsReported(t *testing.T) {
 	o := parse[order](t, request(t, s, family[0], "GET", apiOrders+"/"+id, "", "", 200))
 	if o.Status != failed || o.Problem != "address" || !slices.Equal(o.Matches, []string{"Pat 1 Main", "Lee 1 Main"}) {
 		t.Fatalf("got status %q problem %q", o.Status, o.Problem)
+	}
+}
+
+func TestSlowQuoteIsTriedTwice(t *testing.T) {
+	for slow, want := range map[int]string{1: pending, 2: failed} {
+		store := &shop{slow: slow}
+		s := start(t, filepath.Join(t.TempDir(), "db"), family[:1], store, true)
+		id := create(t, s, "k")
+		if err := s.process(t.Context(), false); err != nil {
+			t.Fatal(err)
+		}
+		o := parse[order](t, request(t, s, family[0], "GET", apiOrders+"/"+id, "", "", 200))
+		if o.Status != want || store.quotes != 2 || store.places != 0 {
+			t.Fatalf("%d slow pages gave %q after %d quotes", slow, o.Status, store.quotes)
+		}
 	}
 }
 

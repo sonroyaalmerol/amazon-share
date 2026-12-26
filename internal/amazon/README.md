@@ -30,7 +30,7 @@ If a checkout outcome is unclear, follow the [recovery procedure](../../README.m
 
 ## Browser waits
 
-Checkout observes the document before each read so it can catch changes made by a click in that same read. A page load, navigation, DOM mutation or form event wakes the waiting step. Only the caller can run the next check or click. The observer stops on completion or timeout. The quote stability check and payment panel retry use one-shot timers. A step still times out if the required evidence never appears. Customization observes the product page and its same-origin form.
+Checkout observes the document before each read so it can catch changes made by a click in that same read. A page load, navigation, DOM mutation or form event wakes the waiting step. Only the caller can run the next check or click. The observer stops on completion or timeout. The quote stability check and payment panel retry use one-shot timers. A step still times out if the required evidence never appears. Checkout steps get 45 seconds and other steps 15. The log then names the page and what was missing, with digits masked. A quote that hits a stuck page and leaves the cart clean is tried once more. A purchase is never retried. Customization observes the product page and its same-origin form.
 
 ## Selector contract
 

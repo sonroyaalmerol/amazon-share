@@ -53,7 +53,13 @@
         check(!/^(add|checkout|submit)$|Edit$|Choose$|Apply$/.test(key))
         selectors[key] = value
     }
-    if (document.readyState !== 'complete') return ''
+    // Names what a step still waits for, so a timeout can say so in the log.
+    const waiting = reason => {
+        window.amazonShareWaiting = reason
+        return ''
+    }
+    waiting('')
+    if (document.readyState !== 'complete') return waiting('page load')
 
     const addressStep = 'address'
     const cardStep = 'card'
@@ -836,7 +842,7 @@
 
     if (step === submitStep || step === 'preview') {
         const submit = one(submitStep)
-        if (!submit) return ''
+        if (!submit) return waiting('order button')
         let items,total
         const summary = one('summary')
         let extra = ''
@@ -850,12 +856,14 @@
             check(location.pathname.endsWith('/spc'))
             const blocks = all('line')
             const ids = document.querySelectorAll('[data-testid^="Item_asin_"]')
-            if (!summary || !blocks.length || !ids.length) return ''
+            if (!summary || !blocks.length || !ids.length) return waiting('summary or items')
             if (![selectors.recipient, selectors.destination, selectors.selectedCard, selectors.selectedPayment]
-                    .every(selector => [...document.querySelectorAll(selector)].some(visible))) return ''
+                    .every(selector => [...document.querySelectorAll(selector)].some(visible))) return waiting('address or card')
             check(addressMatches() && cardMatches())
             check(submit.form?.method === 'post' && new URL(submit.form.action).origin === origin)
-            if (blocks.length < lines.length || ids.length < blocks.length) return ''
+            if (blocks.length < lines.length || ids.length < blocks.length) {
+                return waiting(`items: ${blocks.length} blocks, ${ids.length} products, ${lines.length} ordered`)
+            }
             check(ids.length === blocks.length)
             const seen = new Set()
             for (const block of blocks) {
@@ -865,13 +873,13 @@
                 check(wantedLines.has(blockASIN) && !seen.has(blockASIN))
                 seen.add(blockASIN)
                 const qty = one('unitCount', block)
-                if (!qty) return ''
+                if (!qty) return waiting('item quantity')
                 check(quantityMatches(qty, wantedLines.get(blockASIN)))
             }
             check(seen.size === lines.length)
             items = blocks
             check(!document.querySelector('input[type=checkbox]:checked'))
-            if (deliveryLoading()) return ''
+            if (deliveryLoading()) return waiting('delivery loading')
             summaryChecked = true
         } else {
             const payment = one('payment')
@@ -931,7 +939,7 @@
         const rewardRows = summaryRows.filter(row => text(row.previousElementSibling) === 'No-Rush Reward:')
         check(rewardRows.length <= 1)
         const rewardRow = rewardRows[0] ?? null
-        if (rewardRow && !noRushChecked) return ''
+        if (rewardRow && !noRushChecked) return waiting('No-Rush option')
         if (rewardRow) check(/^-\$\d+\.\d{2}$/.test(text(rewardRow)))
         const promotionRows = summaryRows.filter(row => promotionLabels.includes(text(row.previousElementSibling)))
         check(promotionRows.length <= 1)
@@ -987,11 +995,11 @@
             }
         }
         if (canadianCheckout) {
-            if (deliveryLoading()) return ''
+            if (deliveryLoading()) return waiting('delivery loading')
             const delivery = deliveryQuote(items, wantedLines)
             if (delivery === null) {
                 window.amazonShareQuoteCheck = undefined
-                return ''
+                return waiting('selected delivery option')
             }
             shipments = delivery
             const unknownPrice = shipments.some(shipment => shipment.selected.label === '')
@@ -999,7 +1007,7 @@
                 const sum = shipments.reduce((total, shipment) => total + shipment.selected.price_cents, 0)
                 if (shippingCents !== sum) {
                     window.amazonShareQuoteCheck = undefined
-                    return ''
+                    return waiting(`shipping ${shippingCents} to match ${shipments.length} deliveries of ${sum}`)
                 }
             }
         }

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -192,7 +193,7 @@ func TestSeveralAddressesAreListed(t *testing.T) {
 			return eventPage(quotingJSON), nil
 		}))
 		c := conversation{token: "member", sender: "123", active: "abc", client: client, db: trackingDB(t, ":memory:")}
-		if !c.retryAddress(failed) {
+		if !c.retry(failed) {
 			t.Fatal("cart not kept")
 		}
 		if got := failed.addressProblem(c.lang); !strings.Contains(got, "1. Rosa 1 Main M1K 5J3\n2. Kim 1 Main M1K 5J3") {
@@ -299,4 +300,28 @@ func TestAnswersAreNotAskedAgain(t *testing.T) {
 	send("status", "TOTAL")
 	send("asin B012345671", "How many")
 	send("3", "Got it, 3 × Sock", "check the total")
+}
+
+func TestFailedTotalKeepsCart(t *testing.T) {
+	const items = `"items":[{"asin":"B012345678","quantity":2},{"asin":"B012345679","quantity":1}],"address":"Pat 1 Main"`
+	caps := exchange{"/capabilities", "", liveCaps}
+	send := script(t,
+		exchange{"/orders/abc", "", `{"id":"abc","status":"failed",` + items + `}`},
+		caps, exchange{"/orders", "{" + items + "}", quotingJSON},
+	)
+	send("status abc", "Nothing was bought", "try again")
+	send("yes", "check the total", "message you")
+}
+
+func TestFailedTotalNotice(t *testing.T) {
+	chat := &conversation{token: "member", active: "abc"}
+	var got string
+	notify := orderNotifications(map[string]*conversation{"123": chat}, func(_ context.Context, _, text string) error { got = text; return nil })
+	failed := order{ID: "abc", Status: "failed", selection: selection{Address: "Pat 1 Main", Items: []line{{item{ASIN: "B012345678"}, 2}}}}
+	if err := notify(t.Context(), "123", orderEvent{Order: failed}, "plain"); err != nil || got != tryAgain {
+		t.Fatalf("got %q, %v", got, err)
+	}
+	if chat.step != askPrice || len(chat.draft.Items) != 1 || chat.draft.Address == "" || chat.active != "" {
+		t.Fatalf("cart not kept: %+v", chat.draft)
+	}
 }
