@@ -10,7 +10,7 @@ import (
 )
 
 const unreadableCard = "\x00card"
-const noCardLink = "I couldn't find an Amazon product link in that card. Paste the link as text instead."
+const noCardLink = "Sorry, I couldn't find an Amazon product in that. Please copy the link and paste it here."
 
 var cardLink = regexp.MustCompile(`https://[^\s"'<>\\]+`)
 

@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/binary"
 	"fmt"
 	"slices"
 	"strconv"
@@ -16,6 +18,25 @@ func money(cents int) string {
 	return fmt.Sprintf("$%d.%02d", cents/100, cents%100)
 }
 
+func (q *quote) code() string {
+	sum := sha256.Sum256([]byte(q.ID))
+	return fmt.Sprintf("%04d", binary.BigEndian.Uint32(sum[:])%10000)
+}
+
+func (c *conversation) price(cents int) string {
+	if cents == 0 {
+		return c.lang.text("free")
+	}
+	return money(cents)
+}
+
+func (c *conversation) howToBuy() string {
+	if !c.live {
+		return c.lang.text("This is only a practice run. Buying is turned off, so nothing will be charged.")
+	}
+	return c.lang.format("To buy it, reply BUY %s", c.reviewed.code())
+}
+
 func (c *conversation) status(ctx context.Context, id string) string {
 	if id == "" {
 		id = c.active
@@ -24,106 +45,131 @@ func (c *conversation) status(ctx context.Context, id string) string {
 		}
 	}
 	if id == "" {
-		return c.lang.text("Send orders to find an order, then status ID.")
+		return c.listOrders(ctx, "")
 	}
 	c.reviewed = nil
 	if c.editing != "" && id != c.active {
-		return c.lang.text("You are editing order ") + c.active + c.lang.text(". Finish checkout or cancel that quote before switching orders.")
+		return c.lang.text("Please finish the order you're changing first. Reply CART to see it, or CANCEL to stop.")
 	}
 	o, err := c.load(ctx, id)
 	if err == httpError(404) {
-		return c.lang.text("Order not found. Send orders to see your IDs.")
+		return c.lang.text("I couldn't find that order. Reply ORDERS to see your list.")
 	}
 	if err != nil {
+		c.step = askResume
 		return c.lang.text(unavailable)
 	}
 	c.last = id
-	var b strings.Builder
-	fmt.Fprintf(&b, c.lang.text("Order %s · %s"), o.ID, c.lang.status(o.Status))
-	for i, t := range o.Tracking {
-		fmt.Fprintf(&b, c.lang.text("\nShipment %d · %s %s"), i+1, c.lang.status(t.Status), t.Timing)
-	}
+	header := o.name(c.lang) + ": " + c.lang.status(o.Status)
 	if o.Status != "pending" && o.Status != "quoting" {
 		if c.active == id {
 			c.active = ""
 			c.clearDraft()
 		}
-		if c.active != "" && c.active != id {
-			fmt.Fprintf(&b, c.lang.text("\nSend status to resume your current quote for %s."), c.active)
-		}
+		text := header + shipmentLines(c.lang, o.Tracking)
 		switch o.Status {
 		case "review":
-			b.WriteString(c.lang.text("\nAsk the owner to check Amazon. Do not order again until resolved."))
+			text += "\n" + c.lang.text("Please ask the person who runs this Amazon account to check it. Don't order it again yet.")
 		case "failed":
-			b.WriteString(c.lang.text("\nCheck the shared cart before retrying."))
+			text += "\n" + c.lang.text("Please ask the person who runs this Amazon account before trying again.")
 		}
-		return b.String()
+		if c.active != "" {
+			text += "\n\n" + c.waiting()
+		}
+		return text
 	}
-	if c.active != "" && c.active != id || c.active == "" && (len(c.draft.Items) > 0 || c.draft.Address != "") {
-		return b.String() + c.lang.text("\nFinish or cancel your current cart before resuming this order.")
+	if c.active != "" && c.active != id || c.active == "" && len(c.draft.Items) > 0 {
+		return header + "\n" + c.lang.text("You have another cart open. Finish it first, or reply CANCEL to empty it.")
 	}
 	c.active = id
 	if o.Status == "quoting" {
 		c.clearDraft()
-		return b.String() + c.lang.text("\nWaiting for Amazon. Send status again later.")
+		c.step = askResume
+		return c.lang.text("I'm still waiting for Amazon's price.") + " " + c.follow(ctx, id)
 	}
 	q := o.Quote
 	if q == nil || !orderID.MatchString(q.ID) || len(q.ID) < 8 || q.Total <= 0 || len(o.Items) == 0 || o.Address == "" {
-		return c.lang.text("Incomplete quote. Check status later.")
+		return c.lang.text("The price isn't complete yet. Reply STATUS in a few minutes.")
 	}
 	if !time.Now().Before(q.Expires) {
-		return c.lang.text("This quote has expired. Send status again for the final order state.")
+		return c.lang.text("That price has run out. Nothing was bought. Reply STATUS in a minute to check.")
 	}
 	if c.editing != "" && c.editing == q.ID {
-		return b.String() + c.lang.text("\nEditing your cart. Send checkout to update the quote or cancel to discard it.")
+		return c.cart(ctx, true)
 	}
 	caps, ok := c.capabilities(ctx)
 	if !ok {
+		c.step = askResume
 		return c.lang.text(unavailable)
 	}
 	c.clearDraft()
 	c.reviewed = q
 	c.live = caps.Live
+	c.step = askReview
+	return c.review(o, caps)
+}
+
+func (c *conversation) review(o order, caps capabilities) string {
+	q := o.Quote
+	var b strings.Builder
+	b.WriteString(c.lang.text("Please check your order:"))
 	for _, l := range o.Items {
-		title := ""
+		title, extra := "", ""
 		for _, i := range q.Items {
 			if i.ASIN == l.ASIN {
 				title = i.Title
-				if i.Seller != "" {
-					title += " · " + i.Seller
-				}
 				if i.Price != nil {
-					title += " · " + money(*i.Price)
+					extra = " · " + money(*i.Price)
+				}
+				if i.Seller != "" {
+					extra += " · " + c.lang.format("sold by %s", i.Seller)
 				}
 				break
 			}
 		}
-		fmt.Fprint(&b, "\n", l.describe(title))
+		fmt.Fprintf(&b, "\n• %s%s", l.describe(title), extra)
 	}
-	fmt.Fprint(&b, c.lang.text("\nShip to "), o.Address)
+	b.WriteString("\n\n" + c.lang.format("Send to: %s", o.Address))
 	if len(caps.Card) == 4 {
-		fmt.Fprint(&b, c.lang.text("\nAssigned card ending in "), caps.Card)
+		b.WriteString("\n" + c.lang.format("Card ending in %s", caps.Card))
 	}
+	var others []string
 	for i, s := range q.Shipments {
-		fmt.Fprintf(&b, c.lang.text("\nShipment %d · %s"), i+1, strings.Join(s.ASINs, ", "))
 		if s.Selected.Label != "" {
-			fmt.Fprintf(&b, c.lang.text("\nSelected %s %s"), s.Selected.Label, money(s.Selected.Price))
+			text := fmt.Sprintf("%s (%s)", s.Selected.Label, c.price(s.Selected.Price))
+			if len(q.Shipments) > 1 {
+				b.WriteString("\n" + c.lang.format("Package %d: %s", i+1, text))
+			} else {
+				b.WriteString("\n" + c.lang.format("Delivery: %s", text))
+			}
 		}
 		for j, opt := range s.Options {
-			fmt.Fprintf(&b, "\n%d. %s %s", j+1, opt.Label, money(opt.Price))
+			if opt == s.Selected {
+				continue
+			}
+			c.deliveries = append(c.deliveries, fmt.Sprintf("delivery %d %d", i+1, j+1))
+			text := fmt.Sprintf("%s (%s)", opt.Label, c.price(opt.Price))
+			if len(q.Shipments) > 1 {
+				text = c.lang.format("Package %d: %s", i+1, text)
+			}
+			others = append(others, fmt.Sprintf("%d. %s", len(c.deliveries), text))
 		}
 	}
+	b.WriteString("\n")
 	for _, row := range q.Breakdown {
 		if row.Amount != nil {
-			fmt.Fprintf(&b, "\n%s %s", row.Label, money(*row.Amount))
+			fmt.Fprintf(&b, "\n%s: %s", row.Label, money(*row.Amount))
 		}
 	}
-	fmt.Fprintf(&b, c.lang.text("\nShipping %s · Total CAD %s\nExpires %s\nSend delivery SHIPMENT OPTION, edit or cancel."), money(q.Shipping), money(q.Total), q.Expires.UTC().Format("15:04 UTC"))
-	if caps.Live {
-		fmt.Fprintf(&b, c.lang.text("\nTo purchase, send confirm %s"), q.ID[:8])
-	} else {
-		b.WriteString(c.lang.text("\nPreview only. Purchasing is disabled."))
+	b.WriteString("\n" + c.lang.format("Delivery cost: %s", c.price(q.Shipping)))
+	b.WriteString("\n" + c.lang.format("TOTAL: %s Canadian", money(q.Total)))
+	b.WriteString("\n\n" + c.howToBuy())
+	b.WriteString("\n" + c.lang.text("To change the items, reply EDIT. To stop, reply CANCEL."))
+	if len(others) > 0 {
+		b.WriteString("\n\n" + c.lang.text("For a different delivery, reply with its number:") + "\n" + strings.Join(others, "\n"))
 	}
+	minutes := int((time.Until(q.Expires) + time.Minute - 1) / time.Minute)
+	b.WriteString("\n\n" + c.lang.format("This price is good for the next %d min.", minutes))
 	return b.String()
 }
 
@@ -151,78 +197,88 @@ func (q *quote) delivery(arg string) ([]choice, bool) {
 }
 
 func (c *conversation) action(ctx context.Context, cmd, arg string) string {
-	if (cmd == "cancel" || cmd == "edit") && arg != "" {
-		return c.lang.text("Send ") + cmd + c.lang.text(" by itself.")
-	}
 	if cmd == "cancel" && c.active == "" {
 		c.clearDraft()
-		return c.lang.text("Local cart cleared. Existing orders are unchanged.")
+		return c.lang.text("Okay, your cart is empty now. Nothing was bought.")
 	}
 	q := c.reviewed
 	if cmd == "cancel" && c.editing != "" {
 		q = &quote{ID: c.editing}
 	}
 	if q == nil || c.active == "" {
-		return c.lang.text("Send status to review a current quote first.")
+		if c.active == "" {
+			return c.lang.text("There's no order ready for that. Reply ORDERS to see your orders.")
+		}
+		c.step = askResume
+		return c.lang.text("Let me show you the order first. Reply YES to see it.")
 	}
 	body := map[string]any{"quote": q.ID}
 	switch cmd {
 	case "confirm":
 		if !c.live {
-			return c.lang.text("Purchasing is disabled.")
+			return c.howToBuy()
 		}
-		if arg != q.ID[:8] || !time.Now().Before(q.Expires) {
-			return c.lang.text("Incorrect or expired code. Send status to review.")
+		if arg != q.code() && arg != q.ID[:8] {
+			return c.lang.text("That number doesn't match, so nothing was bought.") + " " + c.howToBuy()
+		}
+		if !time.Now().Before(q.Expires) {
+			c.reviewed = nil
+			c.step = askResume
+			return c.lang.text("That price has run out, so nothing was bought. Reply YES to check again.")
 		}
 		caps, ok := c.capabilities(ctx)
 		if !ok || !caps.Live {
 			c.reviewed = nil
-			return c.lang.text("Live purchasing unavailable. Send status to review.")
+			c.step = askResume
+			return c.lang.text("I can't buy right now, so nothing was bought. Reply YES to check again.")
 		}
 	case "delivery":
 		choices, ok := q.delivery(arg)
 		if !ok {
-			return c.lang.text("Send delivery SHIPMENT OPTION using the numbers shown or delivery default.")
+			return c.lang.text("That delivery isn't on the list. Reply STATUS to see it again.")
 		}
 		body["delivery"] = choices
 	case "edit":
 		o, err := c.load(ctx, c.active)
 		if err != nil || o.Status != "pending" || o.Quote == nil || o.Quote.ID != q.ID {
-			return c.lang.text("Order changed or unavailable. Send status.")
+			c.reviewed = nil
+			c.step = askResume
+			return c.lang.text("Your order has changed. Reply YES to see it.")
 		}
 		c.draft = o.selection
+		c.titles = map[string]string{}
+		for _, i := range o.Quote.Items {
+			c.titles[i.ASIN] = i.Title
+		}
 		c.editing = q.ID
 		c.reviewed = nil
-		return c.cart()
+		return c.cart(ctx, true)
 	}
 	c.reviewed = nil
 	var result order
 	id := c.active
 	err := api(ctx, c.client, c.token, "/orders/"+id+"/"+cmd, "", body, &result)
+	c.step = askResume
 	if err == httpError(403) {
-		return c.lang.text("Purchasing is disabled.")
+		return c.lang.text("Buying is turned off right now, so nothing was bought.")
 	}
 	if err == httpError(409) {
-		return c.lang.text("Quote changed or expired. Send status.")
+		return c.lang.text("Your order has changed. Reply YES to see it.")
 	}
 	if err != nil || result.ID != id || result.Status == "" {
-		return c.lang.text("Result uncertain. Send status before trying again. Do not place another order.")
+		return c.lang.text("I'm not sure that went through. Reply YES to check. Please don't order it again yet.")
 	}
 	if cmd == "cancel" && result.Status == "cancelled" {
 		c.clearDraft()
-		c.active = ""
-		if unwatchOrder(ctx, c.db, c.sender, c.token, id) != nil {
-			return c.lang.text("Quote cancelled. An update may still arrive.")
-		}
-		return c.lang.text("Quote cancelled. No purchase was made.")
+		c.active, c.step = "", ""
+		unwatchOrder(ctx, c.db, c.sender, c.token, id)
+		return c.lang.text("Okay, it's cancelled. Nothing was bought.")
 	}
 	if cmd == "confirm" {
 		if result.Status != "pending" && result.Status != "quoting" {
-			c.active = ""
+			c.active, c.step = "", ""
 		}
-		if err := watchOrder(ctx, c.db, c.sender, c.token, id); err != nil {
-			return c.lang.text("Automatic updates unavailable. Check status ") + id
-		}
+		return c.lang.text("Thank you! I'm placing your order now.") + " " + c.follow(ctx, id)
 	}
-	return c.lang.text("Order ") + id + " · " + c.lang.status(result.Status) + c.lang.text(". Send status ") + id + c.lang.text(" to check progress.")
+	return c.lang.text("Okay! I'm asking Amazon for the new price.") + " " + c.follow(ctx, id)
 }

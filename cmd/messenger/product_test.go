@@ -37,11 +37,11 @@ func TestProductVariants(t *testing.T) {
 	)
 	var s productSelection
 	for _, test := range []struct{ cmd, want string }{
-		{"asin B012345678", "color Green, size Large"},
-		{"variants", "2. B012345679 color Blue, size Small"},
-		{"variant 0", "valid numbers"},
-		{"variant 2", "Blue hat\n$14"},
-		{"product", "add N"},
+		{"asin B012345678", "Selected: Green, Large"},
+		{"variants", "2. Blue, Small"},
+		{"variant 0", "isn't on the list"},
+		{"variant 2", "Blue hat\nPrice: $14"},
+		{"product", "You can order: 1, 3."},
 	} {
 		if got, handled := s.handle(t.Context(), client, "member", test.cmd); !handled || !strings.Contains(got, test.want) {
 			t.Fatalf("%q gave %q", test.cmd, got)
@@ -71,15 +71,15 @@ func TestProductCustomization(t *testing.T) {
 		cmd, want string
 		ready     bool
 	}{
-		{"https://amazon.ca/dp/B012345678", "accept terms", false},
-		{"set 1 Red", "customization fields", false},
-		{"accept terms", "suggested Red", false},
+		{"https://amazon.ca/dp/B012345678", "ACCEPT TERMS", false},
+		{"set 1 Red", "isn't on the list", false},
+		{"accept terms", "usually Red", false},
 		{"options 1", "Royal Blue", false},
-		{"set 1 Blue", "Check the value", false},
+		{"set 1 Blue", "doesn't work", false},
 		{"set 1 Red", "Color = Red", false},
-		{"set 2 TooLong", "Check the value", false},
-		{"set 2 Zoë", "buy N", true},
-		{"set 1 Royal Blue", "file uploads", false},
+		{"set 2 TooLong", "doesn't work", false},
+		{"set 2 Zoë", "How many", true},
+		{"set 1 Royal Blue", "can't order this", false},
 	} {
 		got, handled := s.handle(t.Context(), client, "member", test.cmd)
 		if !handled || !strings.Contains(got, test.want) || (s.check(1) == "") != test.ready {
@@ -96,7 +96,7 @@ func TestProductPagination(t *testing.T) {
 		t.Fatal("lookup without credentials")
 	}
 	s.handle(t.Context(), client, "member", "asin "+id)
-	for cmd, want := range map[string]string{"variants": "variants 2", "variants 2": "9. B000000009", "variants 3": "isn't available"} {
+	for cmd, want := range map[string]string{"variants": "reply MORE", "variants 2": "9. B000000009", "variants 3": "nothing more"} {
 		if got, _ := s.handle(t.Context(), client, "member", cmd); !strings.Contains(got, want) {
 			t.Errorf("%q gave %q", cmd, got)
 		}

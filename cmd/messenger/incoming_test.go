@@ -42,14 +42,14 @@ func TestSharedLinkCards(t *testing.T) {
 
 func TestUnknownTextGetsAnAnswer(t *testing.T) {
 	c := conversation{token: "member", agent: newShoppingAgent("key", "")}
-	if got := c.handle(t.Context(), "blah", "id"); !strings.Contains(got, "chat on") {
+	if got := c.handle(t.Context(), "blah", "id"); !strings.Contains(got, "CHAT ON") {
 		t.Fatal(got)
 	}
 	if got := c.handle(t.Context(), unreadableCard, "id"); got != noCardLink {
 		t.Fatal(got)
 	}
 	c.agent = nil
-	if got := c.handle(t.Context(), "blah", "id"); !strings.Contains(got, "help") || strings.Contains(got, "chat on") {
+	if got := c.handle(t.Context(), "blah", "id"); !strings.Contains(got, "HELP") || strings.Contains(got, "CHAT ON") {
 		t.Fatal(got)
 	}
 	c.token = ""

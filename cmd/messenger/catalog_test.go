@@ -47,7 +47,7 @@ func TestCatalogReply(t *testing.T) {
 	inputs := []string{"asin B012345678", "https://amazon.ca/dp/B012345678", "https://www.amazon.ca/hat/dp/b012345678/ref=abc?tag=private",
 		"https://amazon.ca/gp/product/B012345678?tag=private", "https://amazon.ca/gp/aw/d/B012345678"}
 	for _, text := range inputs {
-		if got := catalogReply(t.Context(), client, "member", text); !strings.HasPrefix(got, "Hat\n$15\nB012345678") {
+		if got := catalogReply(t.Context(), client, "member", text); !strings.HasPrefix(got, "Hat\nPrice: $15\n") {
 			t.Errorf("unexpected result for %q", text)
 		}
 	}
@@ -73,7 +73,7 @@ func TestCatalogFailures(t *testing.T) {
 			return &http.Response{StatusCode: tc.status, Header: http.Header{"Location": {"/v1/orders"}},
 				Body: io.NopCloser(strings.NewReader(tc.body))}, nil
 		}))
-		if got := catalogReply(t.Context(), client, "member", "asin B012345678"); got != "I couldn't look up this product." || calls != 1 {
+		if got := catalogReply(t.Context(), client, "member", "asin B012345678"); got != "Sorry, I couldn't find that product. Please check the link or try again in a minute." || calls != 1 {
 			t.Errorf("unexpected error handling for %d", tc.status)
 		}
 	}
@@ -90,11 +90,11 @@ func TestMissingPriceAndUnavailableService(t *testing.T) {
 	}))
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	if got := catalogReply(ctx, client, "member", "asin B012345678"); !strings.HasPrefix(got, "Hat\nPrice unavailable\n") {
+	if got := catalogReply(ctx, client, "member", "asin B012345678"); !strings.HasPrefix(got, "Hat\nI can't see the price") {
 		t.Error("missing price")
 	}
 	cancel()
-	if got := catalogReply(ctx, client, "member", "asin B012345678"); got != "I couldn't look up this product." {
+	if got := catalogReply(ctx, client, "member", "asin B012345678"); got != "Sorry, I couldn't find that product. Please check the link or try again in a minute." {
 		t.Error("unexpected network error handling")
 	}
 }

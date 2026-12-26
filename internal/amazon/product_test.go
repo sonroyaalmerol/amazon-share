@@ -69,7 +69,7 @@ func TestProductDetails(t *testing.T) {
 <div id="productDescription">A blue hat</div>
 <table id="productOverview_feature_div"><tr><td>Fabric</td><td>Cotton</td></tr></table>
 <table id="productDetails_techSpec_section_1"><tr><th>Weight</th><td>100 g</td></tr></table>
-<div id="availability">In stock</div>
+<div id="availability">In stock <span>{"loggedIn":false}</span></div>
 <a id="sellerProfileTriggerId">Hat Co</a>
 <div id="fulfillerInfoFeature_feature_div"><span class="offer-display-feature-text-message">Amazon</span></div>
 <div id="mir-layout-DELIVERY_BLOCK-slot-PRIMARY_DELIVERY_MESSAGE_LARGE">Free delivery Friday</div>
@@ -86,11 +86,15 @@ func TestProductDetails(t *testing.T) {
 			io.WriteString(w, offer)
 		case "/disabled":
 			io.WriteString(w, `<script>document.querySelector('#add-to-cart-button').disabled=true</script>`)
+		case "/apex":
+			io.WriteString(w, `<div id="corePrice_feature_div"><span class="a-price apex-pricetopay-value"><span class="a-offscreen">$22.67</span></span></div>
+<div id="corePriceDisplay_desktop_feature_div"><span class="a-price priceToPay apex-pricetopay-value"><span class="a-offscreen"> </span><span aria-hidden="true">$22.67</span></span>
+<span class="a-price apex-basisprice-value"><span class="a-offscreen">$27.99</span></span></div>`)
 		case "/range":
 			io.WriteString(w, `<span id="priceblock_ourprice">$8.99 - $9.99</span>`)
 		}
 	}))
-	for _, path := range []string{"/offer", "/range", "/missing", "/disabled"} {
+	for _, path := range []string{"/offer", "/apex", "/range", "/missing", "/disabled"} {
 		p := b.client.MustPage(b.origin + path)
 		got, err := (session{browser: b, page: p}).configure(Item{ASIN: "B000ABC123"}, false)
 		p.MustClose()
@@ -105,6 +109,10 @@ func TestProductDetails(t *testing.T) {
 		case "/offer":
 			if got.Price != "$1,234.05" || got.PriceCents == nil || *got.PriceCents != 123405 || got.ListPrice != "$1,300.00" {
 				t.Fatalf("offer got %+v", got)
+			}
+		case "/apex":
+			if got.Price != "$22.67" || got.PriceCents == nil || *got.PriceCents != 2267 {
+				t.Fatalf("apex got %+v", got)
 			}
 		case "/range":
 			if got.Price != "$8.99 - $9.99" || got.PriceCents != nil {

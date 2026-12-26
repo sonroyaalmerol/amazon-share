@@ -12,11 +12,7 @@ import (
 
 type orderEvent struct {
 	Cursor int64
-	Order  struct {
-		ID       string
-		Status   string
-		Tracking []shipmentStatus
-	}
+	Order  order
 }
 
 func initTracking(db *sql.DB) error {
@@ -143,30 +139,38 @@ func pollMember(ctx context.Context, db *sql.DB, client *http.Client, sender, to
 
 func (e orderEvent) notification(lang language) (string, bool) {
 	o := e.Order
-	header := lang.text("Order ") + o.ID
+	name := o.name(lang)
 	terminal := false
 	switch o.Status {
 	case "pending":
-		return header + lang.text(" is ready. Send status ") + o.ID + lang.text(" to review your quote."), false
+		return lang.format("The full price is ready for: %s\nReply ORDERS to see it.", name), false
 	case "review":
-		return header + lang.text(" needs manual review. Ask the account owner to check Amazon before ordering again."), false
+		return lang.format("%s: I'm not sure this order went through. Please ask the person who runs this Amazon account to check, and don't order it again yet.", name), false
 	case "failed":
-		return header + lang.text(" failed. Check the shared cart before trying again."), true
+		return lang.format("%s: Sorry, this didn't go through. Please ask the person who runs this Amazon account before trying again.", name), true
 	case "expired":
-		return header + lang.text(" expired."), true
+		return lang.format("%s: You didn't answer in time, so I let it go. Nothing was bought. Send me the link again if you still want it.", name), true
 	case "delivered", "partially_delivered", "cancelled":
 		terminal = true
 	case "ordered", "arriving", "shipped", "out_for_delivery", "delayed":
 	default:
 		return "", false
 	}
+	return "📦 " + name + ": " + lang.status(o.Status) + shipmentLines(lang, o.Tracking), terminal
+}
+
+func shipmentLines(lang language, shipments []shipmentStatus) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "%s • %s", header, lang.status(o.Status))
-	for i, shipment := range o.Tracking {
-		fmt.Fprintf(&b, lang.text("\nShipment %d • %s"), i+1, lang.status(shipment.Status))
-		if shipment.Timing != "" {
-			fmt.Fprintf(&b, " • %s", strings.Join(strings.Fields(shipment.Timing), " "))
+	for i, shipment := range shipments {
+		text := lang.status(shipment.Status)
+		if timing := strings.Join(strings.Fields(shipment.Timing), " "); timing != "" {
+			text += ", " + timing
+		}
+		if len(shipments) == 1 {
+			b.WriteString("\n" + text)
+		} else {
+			b.WriteString("\n" + lang.format("Package %d: %s", i+1, text))
 		}
 	}
-	return b.String(), terminal
+	return b.String()
 }

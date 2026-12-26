@@ -65,10 +65,10 @@ func TestTrackingResumesAfterSendFailure(t *testing.T) {
 	failed := errors.New("network")
 	var notices []string
 	send := func(_ context.Context, sender string, _ orderEvent, text string) error {
-		if sender != "111" || !strings.Contains(text, "ours") || strings.Contains(text, "private") || strings.Contains(text, "secret") {
+		if sender != "111" || strings.Contains(text, "ours") || strings.Contains(text, "private") || strings.Contains(text, "secret") {
 			t.Fatalf("unexpected notice %q", text)
 		}
-		if calls == 1 && strings.Contains(text, "shipped") {
+		if calls == 1 && strings.Contains(text, "on its way") {
 			return failed
 		}
 		notices = append(notices, text)
@@ -86,7 +86,7 @@ func TestTrackingResumesAfterSendFailure(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if calls != 2 || len(notices) != 3 || !strings.Contains(notices[0], "Send status ours") || !strings.Contains(notices[1], "out for delivery • tomorrow") || !strings.Contains(notices[2], "delivered") {
+	if calls != 2 || len(notices) != 3 || !strings.Contains(notices[0], "Reply ORDERS") || !strings.Contains(notices[1], "out for delivery, tomorrow") || !strings.Contains(notices[2], "delivered") {
 		t.Fatalf("calls %d, notices %q", calls, notices)
 	}
 }
@@ -121,7 +121,7 @@ func TestTrackingIsolatedFeeds(t *testing.T) {
 	members := map[string]string{"123": "first", "234": "second", "345": "new"}
 	err := pollTracking(ctx, db, client, members, func(_ context.Context, sender string, _ orderEvent, text string) error {
 		sent++
-		if sender != "123" || !strings.Contains(text, "Order A needs manual review") {
+		if sender != "123" || !strings.Contains(text, "don't order it again yet") {
 			t.Fatalf("unexpected notice %q", text)
 		}
 		return nil
@@ -178,7 +178,7 @@ func TestTrackingSkipsUnrelatedPagesAndRetriesFeed(t *testing.T) {
 			t.Fatalf("poll %d returned %v", i, err)
 		}
 	}
-	if len(messages) != 3 || !strings.Contains(messages[0], "expired") || !strings.Contains(messages[1], "ordered") || !strings.Contains(messages[2], "cancelled") {
+	if len(messages) != 3 || !strings.Contains(messages[0], "Nothing was bought") || !strings.Contains(messages[1], "ordered") || !strings.Contains(messages[2], "cancelled") {
 		t.Fatalf("unexpected messages %q", messages)
 	}
 }
@@ -205,7 +205,7 @@ func TestAutomaticReviewRequiresSuccessfulDelivery(t *testing.T) {
 	chat := &conversation{sender: "123", token: "one", active: "abc", client: client, db: db}
 	fail := true
 	notify := orderNotifications(map[string]*conversation{"123": chat}, func(_ context.Context, sender, text string) error {
-		if sender != "123" || !strings.Contains(text, "confirm ABCDEFGH") || !strings.Contains(text, "CAD $31.25") {
+		if sender != "123" || !strings.Contains(text, "BUY "+code("ABCDEFGH123")) || !strings.Contains(text, "TOTAL: $31.25") {
 			t.Fatalf("wrong review %q", text)
 		}
 		if fail {
@@ -214,7 +214,7 @@ func TestAutomaticReviewRequiresSuccessfulDelivery(t *testing.T) {
 		return nil
 	})
 	poll := func() error { return pollTracking(ctx, db, client, map[string]string{"123": "one"}, notify) }
-	if poll() == nil || !strings.Contains(chat.handle(ctx, "confirm ABCDEFGH", "retry"), "review") {
+	if poll() == nil || !strings.Contains(chat.handle(ctx, "buy "+code("ABCDEFGH123"), "retry"), "show you the order first") {
 		t.Fatal("failed delivery enabled confirmation")
 	}
 	fail = false

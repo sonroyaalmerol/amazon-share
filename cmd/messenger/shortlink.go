@@ -77,7 +77,7 @@ func (c *conversation) sharedProduct(ctx context.Context, text string) (string, 
 		}
 		if link != "" && link != url {
 			c.product = productSelection{lang: c.lang}
-			return c.lang.text("Send one product link at a time."), true
+			return c.lang.text("Please send me one link at a time."), true
 		}
 		link = url
 	}
@@ -88,12 +88,12 @@ func (c *conversation) sharedProduct(ctx context.Context, text string) (string, 
 		if strings.HasPrefix(strings.ToLower(text), "ask ") {
 			return "", false
 		}
-		return c.product.handle(ctx, c.client, c.token, link)
+		return c.lookup(ctx, link)
 	}
 	c.product = productSelection{lang: c.lang}
 	asin := resolveShortLink(ctx, c.client.Transport, link)
 	if asin == "" {
-		return c.lang.text("I couldn't resolve that Amazon link. Send the full Amazon.ca product link or asin followed by its ten-character product ID."), true
+		return c.lang.text("Sorry, that link didn't work. Please open the product on Amazon and share it with me again."), true
 	}
-	return c.product.handle(ctx, c.client, c.token, "asin "+asin)
+	return c.lookup(ctx, "asin "+asin)
 }

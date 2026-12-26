@@ -79,12 +79,12 @@ async (origin, item, add, maxQuantity) => {
             product.rating_count = Number(count[1].replaceAll(',',''))
 
         const core = ':is(#corePriceDisplay_desktop_feature_div, #corePrice_feature_div)'
-        const prices = new Set(labels(core+' .priceToPay .a-offscreen, '+core+' .apexPriceToPay .a-offscreen, #priceblock_ourprice, #priceblock_dealprice'))
+        const prices = new Set(labels(core+' .priceToPay .a-offscreen, '+core+' .apexPriceToPay .a-offscreen, '+core+' .apex-pricetopay-value .a-offscreen, #priceblock_ourprice, #priceblock_dealprice'))
         if (prices.size) product.price = [...prices].join(' / ')
         const amount = product.price?.match(/^(?:CA|CDN\s*)?\$\s*(\d{1,9}|\d{1,3}(?:,\d{3}){1,2})\.(\d{2})$/)
         if (amount) product.price_cents = Number(amount[1].replaceAll(',',''))*100 + Number(amount[2])
         product.list_price = read(core+' .basisPrice .a-offscreen')
-        product.availability = read('#availability')
+        product.availability = read('#availability').replace(/\s*\{.*$/,'')
         product.seller = read('#sellerProfileTriggerId') || read('#merchantInfoFeature_feature_div .offer-display-feature-text-message')
         product.ships_from = read('#fulfillerInfoFeature_feature_div .offer-display-feature-text-message')
         product.delivery = read('#mir-layout-DELIVERY_BLOCK-slot-PRIMARY_DELIVERY_MESSAGE_LARGE')

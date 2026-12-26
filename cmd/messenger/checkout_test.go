@@ -89,12 +89,14 @@ func script(t *testing.T, steps ...exchange) func(string, ...string) {
 	}
 }
 
+func code(id string) string { return (&quote{ID: id}).code() }
+
 func TestShoppingConversation(t *testing.T) {
 	caps := exchange{"/capabilities", "", liveCaps}
 	send := script(t,
-		exchange{"/products/options", `{"asin":"B012345678"}`, `{"asin":"B012345678","title":"Hat","ready":true}`},
-		exchange{"/products/options", `{"asin":"B012345679"}`, `{"asin":"B012345679","title":"Shirt","ready":true}`},
+		exchange{"/products/options", `{"asin":"B012345678"}`, `{"asin":"B012345678","title":"Hat","price":"$9.99","ready":true}`},
 		exchange{"/orders", "", `{"orders":[{"id":"old","address":"Pat 1 Main","status":"delivered"}]}`},
+		exchange{"/products/options", `{"asin":"B012345679"}`, `{"asin":"B012345679","title":"Shirt","ready":true}`},
 		caps, exchange{"/orders", cartJSON, "lost"}, caps, exchange{"/orders", cartJSON, quotingJSON},
 		exchange{"/orders/abc", "", quotingJSON},
 		exchange{"/orders/abc", "", pendingQuote("ABCDEFGHjk", time.Minute)}, caps,
@@ -103,35 +105,57 @@ func TestShoppingConversation(t *testing.T) {
 		exchange{"/orders/abc/confirm", `{"quote":"IJKLMNOPqr"}`, `{"id":"abc","status":"queued"}`},
 		exchange{"/orders/abc", "", `{"id":"abc","status":"shipped","tracking":[{"status":"out_for_delivery","timing":"tomorrow"}]}`},
 	)
-	send("help", "checkout")
+	send("help", "Amazon link", "Nothing is bought")
+	send("yes", "didn't understand")
 	send("checkout", "empty")
-	send("asin B012345678", "Hat")
-	send("buy", "1 × B012345678")
-	send("add", "Already")
-	send("qty 1 11", "1 to 10")
-	send("qty 1 2", "2 ×")
-	send("https://amazon.ca/dp/B012345679", "Shirt")
-	send("buy", "already")
-	send("add", "Shirt")
-	send("remove 2", "Hat")
-	send("add", "2. 1 ×")
-	send("address 1", "addresses first")
-	send("addresses", "Pat 1 Main")
-	send("address 1", "Ship to Pat 1 Main")
-	send("checkout", "retry")
-	send("checkout", "quoting")
-	send("status", "Waiting")
-	send("confirm ABCDEFGH", "review")
-	send("status", "Hat", "2 ×", "Shop", "Tax $1.25", "Coupon -$0.50", "Total CAD $31.25", "ending in 1234", "Friday $0.00", "confirm ABCDEFGH")
-	send("delivery 1 3", "numbers")
-	send("delivery 1 2", "quoting")
-	send("confirm ABCDEFGH", "review")
-	send("status", "confirm IJKLMNOP")
-	send("confirm ABCDEFGH", "Incorrect")
-	send("confirm", "Incorrect")
-	send("confirm IJKLMNOP", "queued")
-	send("confirm IJKLMNOP", "review")
-	send("track abc", "shipped", "out for delivery tomorrow")
+	send("asin B012345678", "Hat\nPrice: $9.99", "How many")
+	send("11", "1 to 10")
+	send("what", "reply with a number")
+	send("2", "2 × Hat", "Send to: Pat 1 Main", "Reply YES")
+	send("https://amazon.ca/dp/B012345679", "Shirt", "full price before you buy")
+	send("Yes please!", "1. 2 × Hat", "2. 1 × Shirt")
+	send("hmm", "YES or NO")
+	send("no", "saved")
+	send("cart", "REMOVE 1")
+	send("yes", "didn't get an answer", "won't be charged")
+	send("OK", "asking Amazon", "message you")
+	send("yes", "still waiting")
+	send("BUY "+code("ABCDEFGHjk"), "show you the order first")
+	send("oo", "2 × Hat · $10.00 · sold by Shop", "Tax: $1.25", "Coupon: -$0.50", "TOTAL: $31.25", "ending in 1234", "1. Package 1: Friday (free)", "BUY "+code("ABCDEFGHjk"))
+	send("yes", "reply BUY "+code("ABCDEFGHjk"))
+	send("buy", "reply BUY "+code("ABCDEFGHjk"))
+	send("9", "STATUS")
+	send("delivery 1 3", "isn't on the list")
+	send("1", "new price")
+	send("buy "+code("ABCDEFGHjk"), "show you the order first")
+	send("yes", "BUY "+code("IJKLMNOPqr"))
+	send("buy "+code("ABCDEFGHjk"), "doesn't match", "nothing was bought")
+	send("confirm", "doesn't match")
+	send("Buy "+code("IJKLMNOPqr")+".", "placing your order")
+	send("buy "+code("IJKLMNOPqr"), "no order ready")
+	send("track abc", "on its way", "out for delivery, tomorrow")
+}
+
+func TestChoosingFromLists(t *testing.T) {
+	const variants = `"variants":{"B012345678":{"color_name":"Black"},"B012345679":{"color_name":"Orange"}}`
+	send := script(t,
+		exchange{"/products/options", `{"asin":"B012345678"}`, `{"asin":"B012345678","title":"Mouse","ready":true,` + variants + `}`},
+		exchange{"/products/options", `{"asin":"B012345679","variant":{"color_name":"Orange"}}`, `{"asin":"B012345679","title":"Mouse","ready":true,` + variants + `}`},
+		exchange{"/orders", "", `{"orders":[{"id":"one","address":"Pat 1 Main","status":"delivered"},{"id":"two","address":"Lee 2 Main","status":"shipped","quote":{"items":[{"title":"Hat"},{"title":"Sock"}]}}]}`},
+		exchange{"/orders", "", `{"orders":[{"id":"one","address":"Pat 1 Main","status":"delivered"},{"id":"two","address":"Lee 2 Main","status":"shipped","quote":{"items":[{"title":"Hat"},{"title":"Sock"}]}}]}`},
+		exchange{"/orders", "", `{"orders":[{"id":"one","address":"Pat 1 Main","status":"delivered"},{"id":"two","address":"Lee 2 Main","status":"shipped","quote":{"items":[{"title":"Hat"},{"title":"Sock"}]}}]}`},
+		exchange{"/orders/two", "", `{"id":"two","status":"delivered"}`},
+	)
+	send("asin B012345678", "Selected: Black", "CHOICES")
+	send("colors", "1. Black\n2. Orange", "Reply with the number")
+	send("two", "Selected: Orange")
+	send("one", "1 × Mouse (Orange)", "1. Pat 1 Main\n2. Lee 2 Main")
+	send("somewhere nice", "full address")
+	send("2", "Send to: Lee 2 Main")
+	send("address", "Where should I send it")
+	send("Kim 3 Side Street", "Send to: Kim 3 Side Street")
+	send("orders", "2. Hat and 1 more: on its way")
+	send("2", "delivered")
 }
 
 func TestEditAndCancelPreview(t *testing.T) {
@@ -144,18 +168,20 @@ func TestEditAndCancelPreview(t *testing.T) {
 		exchange{"/orders/abc", "", pendingQuote("klmnopqrst", time.Minute)}, caps,
 		exchange{"/orders/abc/cancel", `{"quote":"klmnopqrst"}`, `{"id":"abc","status":"cancelled"}`},
 	)
-	send("orders", "abc")
-	send("status abc", "Preview only")
-	send("confirm abcdefgh", "disabled")
-	send("edit", "Pat 1 Main")
+	send("orders", "waiting for your answer")
+	send("1", "practice run")
+	send("buy "+code("abcdefghij"), "practice run")
+	send("yes", "practice run")
+	send("edit", "2 × Hat", "Pat 1 Main", "REMOVE 1")
 	send("remove 1", "B012345679")
 	send("qty 1 3", "3 ×")
 	send("address Pat   2 Main", "Pat 2 Main")
-	send("checkout", "quoting")
-	send("status", "Preview only")
-	send("cancel", "No purchase")
+	send("yes", "asking Amazon")
+	send("status", "practice run")
+	send("no", "Nothing was bought")
 	send("cart", "empty")
 }
+
 func TestUnsafeConfirmation(t *testing.T) {
 	caps := exchange{"/capabilities", "", liveCaps}
 	pending := exchange{"/orders/abc", "", pendingQuote("abcdefghij", time.Minute)}
@@ -169,24 +195,25 @@ func TestUnsafeConfirmation(t *testing.T) {
 		pending, caps, caps, lost,
 		exchange{"/orders/abc", "", `{"id":"abc","status":"review"}`},
 	)
-	send("status ../events", "not found")
-	send("status abc", "expired")
-	send("confirm abcdefgh", "review")
-	send("status", "confirm")
-	send("confirm abcdefgh", "unavailable")
-	send("status", "confirm")
-	send("confirm abcdefgh", "expired")
-	send("status", "confirm")
-	send("confirm abcdefgh", "uncertain")
-	send("confirm abcdefgh", "review")
-	send("status", "Do not order again")
+	buy := "buy " + code("abcdefghij")
+	send("status ../events", "couldn't find")
+	send("status abc", "run out")
+	send(buy, "show you the order first")
+	send("status", "BUY")
+	send(buy, "can't buy right now")
+	send("yes", "BUY")
+	send("confirm abcdefgh", "has changed")
+	send("yes", "BUY")
+	send(buy, "not sure", "don't order it again")
+	send(buy, "show you the order first")
+	send("yes", "Don't order it again")
 }
 
 func TestSwitchingOrdersRequiresAnotherReview(t *testing.T) {
 	send := script(t, exchange{"/orders/abc", "", pendingQuote("abcdefghij", time.Minute)}, exchange{"/capabilities", "", liveCaps}, exchange{"/orders/old", "", `{"id":"old","status":"delivered"}`})
-	send("status abc", "confirm abcdefgh")
-	send("status old", "delivered", "resume")
-	send("confirm abcdefgh", "review")
-	send("cancel", "review")
-	send("delivery 1 2", "review")
+	send("status abc", "BUY "+code("abcdefghij"))
+	send("status old", "delivered", "waiting for your answer")
+	send("buy "+code("abcdefghij"), "show you the order first")
+	send("cancel", "show you the order first")
+	send("delivery 1 2", "show you the order first")
 }

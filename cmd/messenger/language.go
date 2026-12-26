@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"database/sql"
+	"fmt"
 	"strings"
 	"unicode"
 )
@@ -19,7 +20,7 @@ type phrase struct{ en, tl, ceb string }
 
 var translations = func() map[string]phrase {
 	result := map[string]phrase{}
-	for _, list := range [][]phrase{orderPhrases, productPhrases} {
+	for _, list := range [][]phrase{phrases, statusPhrases} {
 		for _, p := range list {
 			result[p.en] = p
 		}
@@ -39,7 +40,14 @@ func (l language) text(s string) string {
 	return s
 }
 
-func (l language) status(s string) string { return l.text(strings.ReplaceAll(s, "_", " ")) }
+func (l language) format(s string, args ...any) string { return fmt.Sprintf(l.text(s), args...) }
+
+func (l language) status(s string) string {
+	if friendly, ok := statusNames[s]; ok {
+		return l.text(friendly)
+	}
+	return strings.ReplaceAll(s, "_", " ")
+}
 
 func detectLanguage(text string, current language) language {
 	words := strings.Fields(strings.ToLower(text))
@@ -84,7 +92,7 @@ func detectLanguage(text string, current language) language {
 	return ""
 }
 
-const languageHelp = "language auto · language English · language Tagalog · language Cebuano"
+const languageHelp = "🌐 LANGUAGE ENGLISH, LANGUAGE TAGALOG or LANGUAGE CEBUANO"
 
 func (c *conversation) chooseLanguage(ctx context.Context, text string) string {
 	previous, locked := c.lang, c.fixed
@@ -147,10 +155,10 @@ func greeting(text string) bool {
 func (l language) intro() string {
 	switch l {
 	case cebuano:
-		return "Ako si Rem, inyong itom ug kapehon nga mini dachshund. 🐾"
+		return "Hi! Ako si Rem, inyong itom ug kapehon nga mini dachshund. 🐾"
 	case tagalog:
-		return "Ako si Rem, ang itim at kayumanggi ninyong mini dachshund. 🐾"
+		return "Hi! Ako si Rem, ang itim at kayumanggi ninyong mini dachshund. 🐾"
 	default:
-		return "I'm Rem, your black-and-brown mini dachshund. 🐾"
+		return "Hi! I'm Rem, your black-and-brown mini dachshund. 🐾"
 	}
 }

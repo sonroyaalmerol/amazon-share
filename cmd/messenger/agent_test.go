@@ -78,6 +78,7 @@ func TestAgentFallbackAndOptIn(t *testing.T) {
 		t.Fatalf("unexpected attempts %d %d", primary, secondary)
 	}
 	chat.chatUntil = time.Now().Add(-time.Second)
+	chat.step = ""
 	if !strings.HasPrefix(ask("what is in my cart?"), notUnderstood) || chat.chatSession != "" {
 		t.Fatal("expired chat sent")
 	}
@@ -99,8 +100,9 @@ func TestAgentAnswersStatusQuestions(t *testing.T) {
 		calls++
 		return toolReply(toolCall("amazon_share", `{"action":"status","argument":""}`)), nil
 	})
-	chat := conversation{agent: a, token: "member", chatUntil: time.Now().Add(time.Minute)}
-	if got := chat.handle(t.Context(), "status sa akong order?", "id"); calls != 1 || !strings.Contains(got, "status ID") || chat.lang != cebuano {
+	client := newCatalogClient(catalogTransport(func(*http.Request) (*http.Response, error) { return eventPage(`{"orders":[]}`), nil }))
+	chat := conversation{agent: a, client: client, token: "member", chatUntil: time.Now().Add(time.Minute)}
+	if got := chat.handle(t.Context(), "status sa akong order?", "id"); calls != 1 || !strings.Contains(got, "Wala pa kay order") || chat.lang != cebuano {
 		t.Fatalf("%d calls returned %q", calls, got)
 	}
 	for _, text := range []string{"status", "status abc123", "track abc-123"} {
