@@ -1,6 +1,8 @@
 package main
 
 var productPhrases = []phrase{
+	{notUnderstood, "Hindi ko naintindihan iyon. Magpadala ng Amazon link ng produkto o ipadala ang help para makita ang mga command.", "Wala ko kasabot ana. Ipadala ang Amazon link sa produkto o ang help aron makita ang mga command."},
+	{chatHint, " Para makipag-usap nang normal, ipadala muna ang chat on.", " Aron makig-istorya og normal, ipadala una ang chat on."},
 	{"Order ", "Ang order ", "Ang order "},
 	{"That page isn't available.", "Wala ang pahinang iyan.", "Walay ingon ana nga panid."},
 	{"Send an Amazon.ca link or asin B012345678 first.", "Magpadala muna ng Amazon.ca link o asin B012345678.", "Ipadala una ang Amazon.ca link o asin B012345678."},

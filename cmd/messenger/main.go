@@ -119,11 +119,7 @@ func (cfg config) incoming(evt *events.FBMessage, since time.Time) (request, boo
 	if !ok {
 		return request{}, false
 	}
-	content := evt.GetConsumerApplication().GetPayload().GetContent()
-	text := content.GetMessageText().GetText()
-	if text == "" {
-		text = content.GetExtendedTextMessage().GetText().GetText()
-	}
+	text := messageText(evt)
 	if text == "" || len(text) > 4096 {
 		return request{}, false
 	}
@@ -149,10 +145,15 @@ func listen(ctx context.Context, client *whatsmeow.Client, cfg config, report fu
 			if req, ok := cfg.incoming(e, since); ok {
 				select {
 				case queue <- req:
+					fmt.Fprintln(os.Stderr, "Message received.")
 				default:
 					fmt.Fprintln(os.Stderr, "Inbox busy, skipped request.")
 				}
+			} else if _, member := cfg.Members[e.Info.Sender.User]; member && !e.Info.IsFromMe && !e.Info.IsGroup {
+				fmt.Fprintf(os.Stderr, "Skipped a member message. Type %T, sent before connecting %t.\n", e.Message, e.Info.Timestamp.Before(since))
 			}
+		case *events.UndecryptableMessage:
+			fmt.Fprintln(os.Stderr, "Could not decrypt a message.")
 		}
 	})
 	if client.ConnectContext(ctx) != nil {

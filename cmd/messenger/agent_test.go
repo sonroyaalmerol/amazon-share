@@ -61,7 +61,7 @@ func TestAgentFallbackAndOptIn(t *testing.T) {
 	})
 	chat := conversation{agent: a, token: "private-token", sender: "private-id", draft: selection{Address: "private-address"}, product: productSelection{Item: item{ASIN: "B012345678"}, Product: product{Ready: true, Title: "private-title"}}}
 	ask := func(text string) string { return chat.handle(t.Context(), text, "msg") }
-	if ask("please add two") != "" || !strings.Contains(ask("chat on"), "OpenCode Go") {
+	if !strings.HasPrefix(ask("please add two"), notUnderstood) || !strings.Contains(ask("chat on"), "OpenCode Go") {
 		t.Fatal("opt-in failed")
 	}
 	for _, input := range []string{"address\nprivate", "confirm\tprivate", "ask set\n1 private", "ask\nconfirm private", "ask\taddress private", "address: private", "Confirm, private", "ask \"set 1 private\"", "delivery default", "cart", "help", "ping"} {
@@ -78,12 +78,12 @@ func TestAgentFallbackAndOptIn(t *testing.T) {
 		t.Fatalf("unexpected attempts %d %d", primary, secondary)
 	}
 	chat.chatUntil = time.Now().Add(-time.Second)
-	if ask("what is in my cart?") != "" || chat.chatSession != "" {
+	if !strings.HasPrefix(ask("what is in my cart?"), notUnderstood) || chat.chatSession != "" {
 		t.Fatal("expired chat sent")
 	}
 	ask("chat on")
 	ask("chat off")
-	if ask("please show the cart") != "" || secondary != 2 {
+	if !strings.HasPrefix(ask("please show the cart"), notUnderstood) || secondary != 2 {
 		t.Fatal("chat still enabled")
 	}
 	chat.token = ""

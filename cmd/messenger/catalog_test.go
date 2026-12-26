@@ -37,7 +37,7 @@ func TestCatalogReply(t *testing.T) {
 	}
 	for _, text := range []string{"1234567890", "B012345678", "https://amazon.ca.evil.example/dp/B012345678",
 		"https://amazon.ca@evil.example/dp/B012345678", "https://amazon.ca/dp/B0123456789", "http://127.0.0.1:8787/v1/orders"} {
-		if got := catalogReply(t.Context(), client, "member", text); got != "" {
+		if got := catalogReply(t.Context(), client, "member", text); got != notUnderstood {
 			t.Errorf("unexpected reply for %q", text)
 		}
 	}

@@ -41,7 +41,7 @@ Follow [remote sign-in](../../README.md#remote-sign-in) for Facebook in another 
 
 The login service saves the session to `session.json` with mode 0600. The client checks every two seconds for a replacement. If the connection fails permanently, sign in again. Existing configurations with a `cookies` field still work when no session file exists at startup. Remove that field after migration so a restart cannot restore an old session.
 
-Only new encrypted direct messages qualify. The bot shows a typing indicator while processing longer requests. It skips earlier messages, ignores its own messages and suppresses the last 128 accepted message IDs in memory. A full queue drops new requests. Use Ctrl+C to stop the native client or run `docker compose stop messenger`. Restart the client after editing the allowlist. Keep the same private directory for the same account. To revoke access, stop the bot and revoke the session and device in Facebook and Messenger settings.
+Only new encrypted direct messages qualify. Text and shared Amazon link cards work. A shopping member whose text is not understood gets a short hint. Logs note received and skipped messages without their content. The bot shows a typing indicator while processing longer requests. It skips earlier messages, ignores its own messages and suppresses the last 128 accepted message IDs in memory. A full queue drops new requests. Use Ctrl+C to stop the native client or run `docker compose stop messenger`. Restart the client after editing the allowlist. Keep the same private directory for the same account. To revoke access, stop the bot and revoke the session and device in Facebook and Messenger settings.
 
 ## Shop in a private chat
 
