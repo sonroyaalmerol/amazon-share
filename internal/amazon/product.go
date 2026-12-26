@@ -78,13 +78,29 @@ func ValidLines(lines []Line) bool {
 }
 
 type Product struct {
-	ASIN         string                       `json:"asin"`
-	Title        string                       `json:"title"`
-	Variants     map[string]map[string]string `json:"variants,omitempty"`
-	Customizable bool                         `json:"customizable"`
-	Fields       []Field                      `json:"fields,omitempty"`
-	Ready        bool                         `json:"ready"`
-	Unsupported  string                       `json:"unsupported,omitempty"`
+	ASIN           string                       `json:"asin"`
+	Title          string                       `json:"title"`
+	Byline         string                       `json:"byline,omitempty"`
+	Categories     []string                     `json:"categories,omitempty"`
+	Images         []string                     `json:"images,omitempty"`
+	Rating         float64                      `json:"rating,omitempty"`
+	RatingCount    int                          `json:"rating_count,omitempty"`
+	Features       []string                     `json:"features,omitempty"`
+	Description    string                       `json:"description,omitempty"`
+	Specifications map[string]string            `json:"specifications,omitempty"`
+	Price          string                       `json:"price,omitempty"`
+	PriceCents     *int                         `json:"price_cents,omitempty"`
+	ListPrice      string                       `json:"list_price,omitempty"`
+	Availability   string                       `json:"availability,omitempty"`
+	Seller         string                       `json:"seller,omitempty"`
+	ShipsFrom      string                       `json:"ships_from,omitempty"`
+	Delivery       string                       `json:"delivery,omitempty"`
+	Returns        string                       `json:"returns,omitempty"`
+	Variants       map[string]map[string]string `json:"variants,omitempty"`
+	Customizable   bool                         `json:"customizable"`
+	Fields         []Field                      `json:"fields,omitempty"`
+	Ready          bool                         `json:"ready"`
+	Unsupported    string                       `json:"unsupported,omitempty"`
 }
 
 type Field struct {

@@ -42,6 +42,51 @@ async (origin, item, add) => {
     const customize = document.querySelector('#gestalt-popover-button-announce')
     const product = {asin:item.asin,title:document.querySelector('#productTitle')?.innerText.trim()||'',
         customizable:!!visible(customize),ready:false}
+    if (!add) {
+        const content = el => el?.textContent.trim().replace(/\s+/g,' ') || ''
+        const read = selector => content(document.querySelector(selector))
+        const labels = selector => list(document,selector).filter(visible).map(content).filter(Boolean)
+        product.byline = read('#bylineInfo')
+        product.categories = labels('#wayfinding-breadcrumbs_feature_div a')
+        product.features = labels('#feature-bullets li .a-list-item')
+        product.description = document.querySelector('#productDescription')?.innerText.trim()
+        product.specifications = Object.create(null)
+        for (const row of list(document,'#productOverview_feature_div tr, #productDetails_techSpec_section_1 tr, #productDetails_detailBullets_sections1 tr')) {
+            const [key,value] = row.cells
+            if (row.cells.length===2 && content(key) && content(value) && !value.querySelector('#averageCustomerReviews'))
+                product.specifications[content(key)] = content(value)
+        }
+        const images = new Set()
+        for (const image of list(document,'#landingImage, #imgBlkFront, #altImages .imageThumbnail img')) {
+            for (const src of [image.dataset.oldHires,image.src]) {
+                const url = URL.parse(src)
+                if (url?.protocol==='https:' && ['m.media-amazon.com','images-na.ssl-images-amazon.com'].includes(url.hostname)
+                    && url.pathname.startsWith('/images/I/')) {
+                    images.add(url.origin+url.pathname)
+                    break
+                }
+            }
+        }
+        product.images = [...images]
+        const stars = read('#acrPopover .a-icon-alt') || document.querySelector('#acrPopover')?.title
+        const rating = stars?.match(/^([0-5](?:\.\d+)?) out of 5 stars$/i)
+        if (rating && Number(rating[1])<=5) product.rating = Number(rating[1])
+        const count = read('#acrCustomerReviewText').match(/^\(?([\d,]+)\)?(?: (?:global )?ratings?)?$/i)
+        if (count && Number.isSafeInteger(Number(count[1].replaceAll(',',''))))
+            product.rating_count = Number(count[1].replaceAll(',',''))
+
+        const core = ':is(#corePriceDisplay_desktop_feature_div, #corePrice_feature_div)'
+        const prices = new Set(labels(core+' .priceToPay .a-offscreen, '+core+' .apexPriceToPay .a-offscreen, #priceblock_ourprice, #priceblock_dealprice'))
+        if (prices.size) product.price = [...prices].join(' / ')
+        const amount = product.price?.match(/^(?:CA|CDN\s*)?\$\s*(\d{1,9}|\d{1,3}(?:,\d{3}){1,2})\.(\d{2})$/)
+        if (amount) product.price_cents = Number(amount[1].replaceAll(',',''))*100 + Number(amount[2])
+        product.list_price = read(core+' .basisPrice .a-offscreen')
+        product.availability = read('#availability')
+        product.seller = read('#sellerProfileTriggerId') || read('#merchantInfoFeature_feature_div .offer-display-feature-text-message')
+        product.ships_from = read('#fulfillerInfoFeature_feature_div .offer-display-feature-text-message')
+        product.delivery = read('#mir-layout-DELIVERY_BLOCK-slot-PRIMARY_DELIVERY_MESSAGE_LARGE')
+        product.returns = read('#returnsInfoFeature_feature_div .offer-display-feature-text-message')
+    }
     const variantData = source => {
         const tokens = /"(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*'|`(?:\\[\s\S]|[^`\\])*`|\/\/[^\n]*|\/\*[\s\S]*?\*\/|[{}[\]]/g
         const stack = []

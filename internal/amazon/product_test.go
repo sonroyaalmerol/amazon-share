@@ -4,6 +4,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"slices"
 	"testing"
 )
 
@@ -51,5 +52,65 @@ func TestProductVariants(t *testing.T) {
 				t.Fatalf("got %+v, %v", got, err)
 			}
 		})
+	}
+}
+
+func TestProductDetails(t *testing.T) {
+	const page = `<!doctype html>
+<input id="ASIN" value="B000ABC123"><button id="add-to-cart-button">Add</button>
+<a id="bylineInfo">Visit the Hat Store</a>
+<div id="wayfinding-breadcrumbs_feature_div"><a>Clothing</a> &gt; <a>Hats</a></div>
+<img id="landingImage" data-old-hires="https://m.media-amazon.com/images/I/hat.jpg?ref=private">
+<div id="altImages"><div class="imageThumbnail"><img data-old-hires="https://m.media-amazon.com.example/images/I/bad.jpg"></div></div>
+<div id="acrPopover"><span class="a-icon-alt">4.5 out of 5 stars</span></div>
+<span id="acrCustomerReviewText">1,234 ratings</span>
+<div id="feature-bullets"><ul><li><span class="a-list-item">Washable</span></li></ul></div>
+<div id="productDescription">A blue hat</div>
+<table id="productOverview_feature_div"><tr><td>Fabric</td><td>Cotton</td></tr></table>
+<table id="productDetails_techSpec_section_1"><tr><th>Weight</th><td>100 g</td></tr></table>
+<div id="availability">In stock</div>
+<a id="sellerProfileTriggerId">Hat Co</a>
+<div id="fulfillerInfoFeature_feature_div"><span class="offer-display-feature-text-message">Amazon</span></div>
+<div id="mir-layout-DELIVERY_BLOCK-slot-PRIMARY_DELIVERY_MESSAGE_LARGE">Free delivery Friday</div>
+<div id="returnsInfoFeature_feature_div"><span class="offer-display-feature-text-message">30 days</span></div>
+<div class="priceToPay"><span class="a-offscreen">$0.01</span></div>`
+	const offer = `<div id="corePriceDisplay_desktop_feature_div">
+<div class="priceToPay"><span class="a-offscreen">$1,234.05</span></div>
+<div class="basisPrice"><span class="a-offscreen">$1,300.00</span></div></div>`
+	b := testBrowser(t)
+	useOrigin(t, b, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		io.WriteString(w, page)
+		switch r.URL.Path {
+		case "/offer":
+			io.WriteString(w, offer)
+		case "/range":
+			io.WriteString(w, `<span id="priceblock_ourprice">$8.99 - $9.99</span>`)
+		}
+	}))
+	for _, path := range []string{"/offer", "/range", "/missing"} {
+		p := b.client.MustPage(b.origin + path)
+		got, err := (session{browser: b, page: p}).configure(Item{ASIN: "B000ABC123"}, false)
+		p.MustClose()
+		if err != nil || !got.Ready || got.Byline != "Visit the Hat Store" || !slices.Equal(got.Categories, []string{"Clothing", "Hats"}) ||
+			!slices.Equal(got.Images, []string{"https://m.media-amazon.com/images/I/hat.jpg"}) || got.Rating != 4.5 || got.RatingCount != 1234 ||
+			!slices.Equal(got.Features, []string{"Washable"}) || got.Description != "A blue hat" || got.Specifications["Fabric"] != "Cotton" ||
+			got.Specifications["Weight"] != "100 g" || got.Availability != "In stock" || got.Seller != "Hat Co" || got.ShipsFrom != "Amazon" ||
+			got.Delivery != "Free delivery Friday" || got.Returns != "30 days" {
+			t.Fatalf("%s got %+v, %v", path, got, err)
+		}
+		switch path {
+		case "/offer":
+			if got.Price != "$1,234.05" || got.PriceCents == nil || *got.PriceCents != 123405 || got.ListPrice != "$1,300.00" {
+				t.Fatalf("offer got %+v", got)
+			}
+		case "/range":
+			if got.Price != "$8.99 - $9.99" || got.PriceCents != nil {
+				t.Fatalf("range got %+v", got)
+			}
+		case "/missing":
+			if got.Price != "" || got.PriceCents != nil {
+				t.Fatalf("missing got %+v", got)
+			}
+		}
 	}
 }
