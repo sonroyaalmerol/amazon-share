@@ -371,6 +371,7 @@
         if (sessionStorage.cartAddKey !== cartArg) {
             sessionStorage.cartAddKey = cartArg
             delete sessionStorage.cartAddCount
+            delete sessionStorage.cartAddDeclined
         }
         if (sessionStorage.cartAddCount === undefined) {
             const button = one('add')
@@ -380,7 +381,14 @@
             click(button)
             return ''
         }
-        return Number(text(count)) > Number(sessionStorage.cartAddCount) ? 'ok' : ''
+        if (Number(text(count)) > Number(sessionStorage.cartAddCount)) return 'ok'
+        // Amazon holds the item until its protection plan offer is answered. Decline it once.
+        const offer = oneVisible('#attachSiNoCoverage')
+        if (offer && !sessionStorage.cartAddDeclined) {
+            sessionStorage.cartAddDeclined = '1'
+            click(offer.querySelector('input'))
+        }
+        return ''
     }
     if (step === 'cartIncrement') {
         const target = JSON.parse(cartArg)
