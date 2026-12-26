@@ -302,12 +302,12 @@ func (s *browserShop) Place(ctx context.Context, pair amazon.Pair, lines []amazo
 	return browser.Place(ctx, pair, lines, confirmed)
 }
 
-func (s *browserShop) Status(ctx context.Context, pair amazon.Pair, id string) (string, error) {
+func (s *browserShop) Track(ctx context.Context, pair amazon.Pair, id string) (amazon.Tracking, error) {
 	browser, err := s.open()
 	if err != nil {
-		return "", err
+		return nil, err
 	}
-	return browser.Status(ctx, pair, id)
+	return browser.Track(ctx, pair, id)
 }
 
 func open(cfg config) (*orders.Server, func(), error) {

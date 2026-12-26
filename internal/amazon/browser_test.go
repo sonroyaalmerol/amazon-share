@@ -1655,7 +1655,7 @@ Object.defineProperty(window, 'amazonShareQuoteCheck', {
 				}
 				w.Header().Set("Content-Type", "text/html")
 				if r.URL.Query().Get("orderID") == "123-1234567-7654324" {
-					io.WriteString(w, strings.ReplaceAll(html, id, "123-1234567-7654324")+`<div data-component="shipmentStatus"><h4 class="od-status-message">Delivered</h4></div>`)
+					io.WriteString(w, strings.ReplaceAll(html, id, "123-1234567-7654324")+`<div data-component="shipmentStatus"><h4 class="od-status-message">Delivered to Alex 32 Main</h4></div>`)
 					return
 				}
 				if r.URL.Query().Get("orderID") == "123-1234567-7654323" {
@@ -1704,6 +1704,10 @@ Object.defineProperty(window, 'amazonShareQuoteCheck', {
 			}
 			if status, err = b.Status(ctx, pair, "123-1234567-7654323"); err != nil || status != "arriving" {
 				t.Fatalf("expected arriving for two shipments, got %q %v", status, err)
+			}
+			tracking, err := b.Track(ctx, pair, "123-1234567-7654324")
+			if err != nil || len(tracking) != 2 || tracking[0].Timing != "today" || tracking[1].Status != "delivered" || tracking[1].Timing != "" || tracking.Status() != "" {
+				t.Fatalf("unexpected split tracking %+v: %v", tracking, err)
 			}
 			if _, err = b.Status(ctx, pair, "123-1234567-7654324"); err == nil {
 				t.Fatal("mixed shipment states accepted")

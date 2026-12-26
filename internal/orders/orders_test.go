@@ -65,6 +65,7 @@ func sameQuote(got, want amazon.Quote) bool {
 type shop struct {
 	places    int
 	quotes    int
+	timing    string
 	status    string
 	fail      bool
 	mismatch  bool
@@ -113,11 +114,11 @@ func (s *shop) Place(_ context.Context, p amazon.Pair, lines []amazon.Line, conf
 	}
 	return amazonID, nil
 }
-func (s *shop) Status(_ context.Context, p amazon.Pair, id string) (string, error) {
+func (s *shop) Track(_ context.Context, p amazon.Pair, id string) (amazon.Tracking, error) {
 	if s.mismatch || p != expectedPair || id != amazonID {
-		return "", errors.New("secret")
+		return nil, errors.New("secret")
 	}
-	return s.status, nil
+	return amazon.Tracking{{Status: s.status, Timing: s.timing}}, nil
 }
 
 func start(t *testing.T, path string, members []Member, store *shop, live bool) *Server {
@@ -336,15 +337,16 @@ func TestConcurrentConfirmationAndTracking(t *testing.T) {
 	if store.places != 1 {
 		t.Fatal(store.places)
 	}
+	store.timing = "tomorrow"
 	store.status = "arriving"
 	if err := s.process(t.Context(), true); err != nil {
 		t.Fatal(err)
 	}
-	if got := parse[order](t, request(t, s, family[0], "GET", path, "", "", 200)); got.Status != "shipped" {
+	if got := parse[order](t, request(t, s, family[0], "GET", path, "", "", 200)); got.Status != "shipped" || len(got.Tracking) != 1 || got.Tracking[0].Timing != "tomorrow" {
 		t.Fatal(got)
 	}
 	events := parse[struct{ Events []event }](t, request(t, s, family[0], "GET", "/v1/events?after=3", "", "", 200)).Events
-	if len(events) != 3 || events[0].Cursor != 4 || events[1].Order.Status != "delayed" || events[2].Order.Status != "shipped" {
+	if len(events) != 4 || events[0].Cursor != 4 || events[1].Order.Status != "delayed" || events[2].Order.Status != "shipped" || events[3].Order.Status != "shipped" || events[3].Order.Tracking[0].Status != "arriving" {
 		t.Fatal(events)
 	}
 }
@@ -1004,12 +1006,12 @@ type observedShop struct {
 	placed   chan struct{}
 }
 
-func (s observedShop) Status(ctx context.Context, p amazon.Pair, id string) (string, error) {
+func (s observedShop) Track(ctx context.Context, p amazon.Pair, id string) (amazon.Tracking, error) {
 	if id != amazonID {
-		return ordered, nil
+		return amazon.Tracking{{Status: ordered}}, nil
 	}
 	close(s.tracking)
-	return s.shop.Status(ctx, p, id)
+	return s.shop.Track(ctx, p, id)
 }
 func (s observedShop) Place(ctx context.Context, p amazon.Pair, lines []amazon.Line, confirmed amazon.Quote) (string, error) {
 	close(s.placed)
@@ -1049,8 +1051,8 @@ func (s *serialShop) Quote(context.Context, amazon.Pair, []amazon.Line, []amazon
 	return amazon.Quote{TotalCents: 1210}, nil
 }
 
-func (s *serialShop) Status(context.Context, amazon.Pair, string) (string, error) {
-	return ordered, nil
+func (s *serialShop) Track(context.Context, amazon.Pair, string) (amazon.Tracking, error) {
+	return amazon.Tracking{{Status: ordered}}, nil
 }
 
 func (s *serialShop) snapshot() (int, []placedOrder) {

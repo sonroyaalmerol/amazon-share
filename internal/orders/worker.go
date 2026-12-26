@@ -6,6 +6,7 @@ import (
 	"errors"
 	"log"
 	"regexp"
+	"slices"
 	"time"
 
 	"github.com/sonroyaalmerol/amazon-share/internal/amazon"
@@ -123,14 +124,19 @@ func (s *Server) processOrders(ctx context.Context, poll bool) (workerSchedule, 
 
 func (s *Server) track(ctx context.Context, a account, r *record) error {
 	o := r.Order
-	status, err := s.status(ctx, a.pair(o), r.AmazonID)
+	tracking, err := s.tracking(ctx, a.pair(o), r.AmazonID)
 	if err != nil {
 		log.Printf("tracking verification unavailable for order %s", o.ID)
 		return nil
 	}
-	if status == o.Status || status == "arriving" && (o.Status == "shipped" || o.Status == "out_for_delivery") {
+	status := tracking.Status()
+	if status == "" || status == "arriving" && (o.Status == "shipped" || o.Status == "out_for_delivery") {
+		status = o.Status
+	}
+	if status == o.Status && slices.Equal(tracking, o.Tracking) {
 		return nil
 	}
+	r.Order.Tracking = tracking
 	return s.update(a, r, status)
 }
 
@@ -193,17 +199,21 @@ func (s *Server) place(ctx context.Context, a account, r *record) error {
 		log.Printf("checkout failed for order %s: %v", r.Order.ID, err)
 		return s.update(a, r, review)
 	}
-	status, err := s.status(ctx, a.pair(r.Order), id)
+	tracking, err := s.tracking(ctx, a.pair(r.Order), id)
 	if err != nil {
 		return s.update(a, r, review)
 	}
-	if err = s.attach(a, r, id, status); errors.Is(err, conflict) {
+	if err = s.attach(a, r, id, tracking); errors.Is(err, conflict) {
 		return s.update(a, r, review)
 	}
 	return err
 }
 
-func (s *Server) attach(a account, r *record, id, status string) error {
+func (s *Server) attach(a account, r *record, id string, tracking amazon.Tracking) error {
+	status := tracking.Status()
+	if status == "" {
+		status = ordered
+	}
 	return s.db.Update(func(tx *bolt.Tx) error {
 		index := tx.Bucket(purchases)
 		if index.Get([]byte(id)) != nil {
@@ -213,23 +223,27 @@ func (s *Server) attach(a account, r *record, id, status string) error {
 			return err
 		}
 		r.AmazonID = id
+		r.Order.Tracking = tracking
 		return s.save(tx.Bucket(a.key), r, status)
 	})
 }
 
-func (s *Server) status(ctx context.Context, p amazon.Pair, id string) (string, error) {
+func (s *Server) tracking(ctx context.Context, p amazon.Pair, id string) (amazon.Tracking, error) {
 	if s.shop == nil || !purchaseID.MatchString(id) {
-		return "", errors.New("browser and valid Amazon order ID required")
+		return nil, errors.New("browser and valid Amazon order ID required")
 	}
 	ctx, cancel := context.WithTimeout(ctx, amazon.BaseTimeout)
 	defer cancel()
-	status, err := s.shop.Status(ctx, p, id)
-	if err == nil {
-		if trackable(status) || status == delivered || status == cancelled {
-			return status, nil
+	tracking, err := s.shop.Track(ctx, p, id)
+	if err == nil && len(tracking) > 0 {
+		for _, shipment := range tracking {
+			if !trackable(shipment.Status) && shipment.Status != delivered && shipment.Status != cancelled {
+				return nil, errors.New("unrecognized shipment status")
+			}
 		}
+		return tracking, nil
 	}
-	return "", errors.New("cannot verify purchase, assigned card and order address")
+	return nil, errors.New("cannot verify purchase, assigned card and order address")
 }
 
 func (s *Server) Reconcile(ctx context.Context, id, amazonID string) error {
@@ -256,11 +270,11 @@ func (s *Server) Reconcile(ctx context.Context, id, amazonID string) error {
 		if amazonID == "none" {
 			return s.update(a, &r, cancelled)
 		}
-		status, err := s.status(ctx, a.pair(r.Order), amazonID)
+		tracking, err := s.tracking(ctx, a.pair(r.Order), amazonID)
 		if err != nil {
 			return err
 		}
-		return s.attach(a, &r, amazonID, status)
+		return s.attach(a, &r, amazonID, tracking)
 	}
 	return missing
 }

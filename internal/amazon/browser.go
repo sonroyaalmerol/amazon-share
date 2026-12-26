@@ -1161,23 +1161,63 @@ func (s *session) submit() (string, error) {
 	return id, nil
 }
 
+type ShipmentStatus struct {
+	Status string `json:"status"`
+	Timing string `json:"timing,omitempty"`
+}
+
+type Tracking []ShipmentStatus
+
+func (t Tracking) Status() string {
+	if len(t) == 0 {
+		return ""
+	}
+	mixed, terminal := false, true
+	for _, shipment := range t {
+		mixed = mixed || shipment.Status != t[0].Status
+		terminal = terminal && (shipment.Status == "delivered" || shipment.Status == "cancelled")
+	}
+	if !mixed {
+		return t[0].Status
+	}
+	if terminal {
+		return "partially_delivered"
+	}
+	return ""
+}
+
 func (b *Browser) Status(ctx context.Context, pair Pair, amazonID string) (string, error) {
+	tracking, err := b.Track(ctx, pair, amazonID)
+	if err == nil && tracking.Status() == "" {
+		return "", errors.New("mixed shipment states")
+	}
+	return tracking.Status(), err
+}
+
+func (b *Browser) Track(ctx context.Context, pair Pair, amazonID string) (Tracking, error) {
 	if !orderID.MatchString(amazonID) || pair.Card == "" {
-		return "", errors.New("invalid tracking parameters")
+		return nil, errors.New("invalid tracking parameters")
 	}
 	p, err := b.openTab(ctx, b.origin+"/gp/your-account/order-details?orderID="+amazonID)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	s := session{page: p, browser: b, pair: pair, order: amazonID}
 	defer s.close()
-	status, err := s.step("status")
+	value, err := s.step("status")
 	if err != nil {
-		return "", err
+		return nil, err
 	}
-	switch status {
-	case "ordered", "arriving", "shipped", "out_for_delivery", "delivered", "cancelled", "delayed":
-		return status, nil
+	var tracking Tracking
+	if json.Unmarshal([]byte(value), &tracking) != nil || len(tracking) == 0 {
+		return nil, errors.New("missing shipment status")
 	}
-	return "", errors.New("unrecognized order status")
+	for _, shipment := range tracking {
+		switch shipment.Status {
+		case "ordered", "arriving", "shipped", "out_for_delivery", "delivered", "cancelled", "delayed":
+		default:
+			return nil, errors.New("unrecognized order status")
+		}
+	}
+	return tracking, nil
 }

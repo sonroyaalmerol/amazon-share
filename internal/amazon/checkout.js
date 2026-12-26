@@ -992,9 +992,11 @@
         check(orderNumber(one('orderID')) === order)
         check(text(card) === pair.card)
         if (pair.address) check(normalizeAddress(text(one('orderAddress'))) === normalizeAddress(pair.address))
-        const states = shipments.map(shipmentState)
-        check(states.every(value => value === states[0]))
-        return states[0]
+        const timing = /^(?:(?:arriving|out for delivery|delivered|shipped|ordered|order placed|delayed|cancelled|canceled)\s+)((?:(?:today|tomorrow|yesterday|monday|tuesday|wednesday|thursday|friday|saturday|sunday|jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:tember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?|by|on|at|between|and|to|am|pm)\b|\d{1,2}(?:am|pm)?\b|20\d\d\b|[ ,.:–-])+)$/i
+        return JSON.stringify(shipments.map(el => ({
+            status: shipmentState(el),
+            timing: text(el).length <= 96 ? text(el).match(timing)?.[1] : undefined
+        })))
     }
     throw Error("unknown step")
 }

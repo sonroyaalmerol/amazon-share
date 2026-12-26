@@ -111,3 +111,14 @@ func TestQuoteMatch(t *testing.T) {
 		})
 	}
 }
+
+func TestTrackingAggregate(t *testing.T) {
+	mixed := Tracking{{Status: "delivered"}, {Status: "cancelled"}}
+	if mixed.Status() != "partially_delivered" {
+		t.Fatal(mixed)
+	}
+	mixed = append(mixed, ShipmentStatus{Status: "shipped"})
+	if mixed.Status() != "" {
+		t.Fatal(mixed)
+	}
+}

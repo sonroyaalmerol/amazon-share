@@ -20,7 +20,7 @@ import (
 type Shop interface {
 	Quote(context.Context, amazon.Pair, []amazon.Line, []amazon.Choice) (amazon.Quote, error)
 	Place(context.Context, amazon.Pair, []amazon.Line, amazon.Quote) (string, error)
-	Status(context.Context, amazon.Pair, string) (string, error)
+	Track(context.Context, amazon.Pair, string) (amazon.Tracking, error)
 }
 
 type Member struct {
@@ -77,10 +77,11 @@ type quote struct {
 type order struct {
 	ID string `json:"id"`
 	requestBody
-	Quote   *quote    `json:"quote,omitempty"`
-	Status  string    `json:"status"`
-	Created time.Time `json:"created_at"`
-	Updated time.Time `json:"updated_at"`
+	Tracking amazon.Tracking `json:"tracking,omitempty"`
+	Quote    *quote          `json:"quote,omitempty"`
+	Status   string          `json:"status"`
+	Created  time.Time       `json:"created_at"`
+	Updated  time.Time       `json:"updated_at"`
 }
 type record struct {
 	Order    order
