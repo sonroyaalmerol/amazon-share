@@ -14,7 +14,7 @@ import (
 
 var (
 	asinPattern   = regexp.MustCompile(`^[A-Z0-9]{10}$`)
-	productLink   = regexp.MustCompile(`^https://(?:www\.)?amazon\.ca/(?:[^/?#\s]+/dp|dp|gp/product|gp/aw/d)/([A-Za-z0-9]{10})(?:[/?#]\S*)?$`)
+	productLink   = regexp.MustCompile(`^https://(?:www\.)?amazon\.(?:ca|com)/(?:[^/?#\s]+/){0,4}(?:dp|gp/product|gp/aw/d)/([A-Za-z0-9]{10})(?:[/?#]\S*)?$`)
 	catalogClient = newCatalogClient(nil)
 )
 

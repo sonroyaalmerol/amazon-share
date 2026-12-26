@@ -2,6 +2,7 @@ package main
 
 var productPhrases = []phrase{
 	{notUnderstood, "Hindi ko naintindihan iyon. Magpadala ng Amazon link ng produkto o ipadala ang help para makita ang mga command.", "Wala ko kasabot ana. Ipadala ang Amazon link sa produkto o ang help aron makita ang mga command."},
+	{noCardLink, "Wala akong makitang Amazon link ng produkto sa card na iyan. I-paste ang link bilang text.", "Wala koy nakit-an nga Amazon link sa produkto ana nga card. I-paste ang link isip text."},
 	{chatHint, " Para makipag-usap nang normal, ipadala muna ang chat on.", " Aron makig-istorya og normal, ipadala una ang chat on."},
 	{"Order ", "Ang order ", "Ang order "},
 	{"That page isn't available.", "Wala ang pahinang iyan.", "Walay ingon ana nga panid."},

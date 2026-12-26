@@ -2,11 +2,17 @@ package main
 
 import (
 	"net/url"
+	"regexp"
 	"strings"
 
 	"go.mau.fi/whatsmeow/proto/waArmadilloXMA"
 	"go.mau.fi/whatsmeow/types/events"
 )
+
+const unreadableCard = "\x00card"
+const noCardLink = "I couldn't find an Amazon product link in that card. Paste the link as text instead."
+
+var cardLink = regexp.MustCompile(`https://[^\s"'<>\\]+`)
 
 func messageText(evt *events.FBMessage) string {
 	content := evt.GetConsumerApplication().GetPayload().GetContent()
@@ -16,7 +22,11 @@ func messageText(evt *events.FBMessage) string {
 	if text := content.GetExtendedTextMessage().GetText().GetText(); text != "" {
 		return text
 	}
-	return sharedCard(evt.GetArmadillo().GetPayload().GetContent().GetExtendedContentMessage())
+	card := evt.GetArmadillo().GetPayload().GetContent().GetExtendedContentMessage()
+	if card == nil {
+		return ""
+	}
+	return sharedCard(card)
 }
 
 func amazonLink(word string) bool {
@@ -36,6 +46,17 @@ func sharedCard(card *waArmadilloXMA.ExtendedContentMessage) string {
 				return strings.TrimSpace(text + "\n" + link)
 			}
 		}
+	}
+	for _, field := range []string{card.GetXmaDataclass(), card.GetTitleText(), card.GetSubtitleText()} {
+		field = strings.NewReplacer(`\/`, "/", `\u0026`, "&").Replace(field)
+		for _, link := range cardLink.FindAllString(field, -1) {
+			if link = unwrapLink(link); amazonLink(link) {
+				return strings.TrimSpace(text + "\n" + link)
+			}
+		}
+	}
+	if strings.TrimSpace(text) == "" {
+		return unreadableCard
 	}
 	return text
 }

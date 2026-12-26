@@ -103,6 +103,12 @@ var orderID = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,128}$`)
 
 func (c *conversation) handle(ctx context.Context, text, messageID string) string {
 	text = strings.TrimSpace(text)
+	if text == unreadableCard {
+		if c.token == "" {
+			return ""
+		}
+		return c.lang.text(noCardLink)
+	}
 	if c.token != "" {
 		if reply := c.chooseLanguage(ctx, text); reply != "" {
 			return reply
