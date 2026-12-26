@@ -112,7 +112,7 @@ func (c *conversation) status(ctx context.Context, id string) string {
 func (c *conversation) review(o order, caps capabilities) string {
 	q := o.Quote
 	var b strings.Builder
-	b.WriteString(c.lang.text("Please check your order:"))
+	b.WriteString(c.lang.text("Here's your order:"))
 	for _, l := range o.Items {
 		title, extra := "", ""
 		for _, i := range q.Items {
@@ -280,5 +280,5 @@ func (c *conversation) action(ctx context.Context, cmd, arg string) string {
 		}
 		return c.lang.text("Thank you! I'm placing your order now.") + " " + c.follow(ctx, id)
 	}
-	return c.lang.text("Okay! I'm asking Amazon for the new price.") + " " + c.follow(ctx, id)
+	return c.lang.text("Okay, I'll check the new total with Amazon.") + " " + c.follow(ctx, id)
 }

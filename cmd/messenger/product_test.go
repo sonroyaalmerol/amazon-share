@@ -40,7 +40,7 @@ func TestProductVariants(t *testing.T) {
 		{"asin B012345678", "Selected: Green, Large"},
 		{"variants", "2. Blue, Small"},
 		{"variant 0", "isn't on the list"},
-		{"variant 2", "Blue hat\nPrice: $14"},
+		{"variant 2", "Blue hat\nIt's $14."},
 		{"product", "You can order: 1, 3."},
 	} {
 		if got, handled := s.handle(t.Context(), client, "member", test.cmd); !handled || !strings.Contains(got, test.want) {

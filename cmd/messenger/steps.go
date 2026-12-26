@@ -52,9 +52,25 @@ func plainWords(text string) string {
 	return strings.Trim(strings.ToLower(strings.Join(strings.Fields(text), " ")), " .,!?🐾")
 }
 
+// casualWords drops the particles people add to short answers, so "duha lang" is "duha".
+func casualWords(words string) string {
+	var kept []string
+	for _, word := range strings.Fields(words) {
+		switch strings.Trim(word, ".,!?") {
+		case "lang", "lng", "ra", "na", "nalang", "nlng", "po", "please", "pls", "palihug", "rem", "ka", "kabuok", "buok", "piraso", "pcs", "pc":
+		default:
+			kept = append(kept, word)
+		}
+	}
+	if len(kept) == 0 {
+		return words
+	}
+	return strings.Trim(strings.Join(kept, " "), " .,!?")
+}
+
 func saysYes(words string) bool {
 	switch words {
-	case "yes", "y", "yeah", "yep", "yes please", "ok", "okay", "sure", "oo", "opo", "oo po", "sige", "sige po", "yes po":
+	case "yes", "y", "yeah", "yep", "yup", "ok", "okay", "oks", "sure", "go", "oo", "opo", "sige", "cge", "sge", "sige go", "oo sige", "gusto ko", "gusto nako":
 		return true
 	}
 	return false
@@ -62,7 +78,16 @@ func saysYes(words string) bool {
 
 func saysNo(words string) bool {
 	switch words {
-	case "no", "n", "nope", "no thanks", "no thank you", "hindi", "hindi po", "dili", "ayaw", "huwag", "wag":
+	case "no", "n", "nope", "no thanks", "no thank you", "nah", "hindi", "di", "'di", "dili", "dli", "ayaw", "ayaw ko", "huwag", "wag":
+		return true
+	}
+	return false
+}
+
+// saysLater means "not yet", which must not cancel an order under review.
+func saysLater(words string) bool {
+	switch words {
+	case "later", "not yet", "ayaw sa", "ayaw una", "dili sa", "dili una", "huwag muna", "wag muna", "hindi muna", "di muna", "mamaya", "unya", "unya ra":
 		return true
 	}
 	return false
@@ -89,13 +114,14 @@ func typedAddress(text string) bool {
 }
 
 func (c *conversation) answer(text string) (command, reply string) {
-	words := plainWords(text)
+	plain := plainWords(text)
+	words := casualWords(plain)
 	n, err := strconv.Atoi(words)
 	number := err == nil
 	if value, ok := numberWords[words]; ok {
 		n, number = value, true
 	}
-	if m := buyCode.FindStringSubmatch(words); m != nil {
+	if m := buyCode.FindStringSubmatch(plain); m != nil {
 		return "confirm " + m[1], ""
 	}
 	switch {
@@ -115,7 +141,7 @@ func (c *conversation) answer(text string) (command, reply string) {
 			return "add " + strconv.Itoa(n), ""
 		case saysYes(words):
 			return "add 1", ""
-		case saysNo(words):
+		case saysNo(words) || saysLater(words):
 			c.step = ""
 			c.product = productSelection{lang: c.lang}
 			return "", c.lang.text("Okay, I won't add it. Send me another link any time.")
@@ -138,7 +164,7 @@ func (c *conversation) answer(text string) (command, reply string) {
 		switch {
 		case saysYes(words):
 			return "checkout", ""
-		case saysNo(words):
+		case saysNo(words) || saysLater(words):
 			c.step = ""
 			return "", c.lang.text("Okay, nothing was bought. Your cart is saved. Reply CART when you're ready.")
 		}
@@ -146,7 +172,7 @@ func (c *conversation) answer(text string) (command, reply string) {
 		switch {
 		case saysYes(words):
 			return "status", ""
-		case saysNo(words):
+		case saysNo(words) || saysLater(words):
 			c.step = ""
 			return "", c.lang.text("Okay. Reply STATUS when you want to see it.")
 		}

@@ -62,7 +62,7 @@ func TestRemLanguagePerSender(t *testing.T) {
 	c := conversation{db: db, sender: "123", token: "member"}
 	send := func(text string) string { return c.handle(t.Context(), text, "message") }
 	for _, tc := range []struct{ input, want string }{
-		{"hello", "I'm Rem"}, {"maayong buntag Rem", "Ako si Rem, inyong"}, {"cart", "Walay sulod"}, {"language Tagalog", "Tagalog"}, {"help", "Tatanungin ko"}, {"hello", "Ako si Rem, ang"},
+		{"hello", "It's Rem"}, {"maayong buntag Rem", "Si Rem ni"}, {"cart", "Wala pay sulod"}, {"language Tagalog", "Tagalog"}, {"help", "Tatanungin ko"}, {"hello", "Si Rem ito"},
 	} {
 		if got := send(tc.input); !strings.Contains(got, tc.want) {
 			t.Fatalf("%q returned %q", tc.input, got)
@@ -77,7 +77,7 @@ func TestRemLanguagePerSender(t *testing.T) {
 		t.Fatal("language lost across restart")
 	}
 	send("language auto")
-	if got := send("Kinsa ka?"); !strings.Contains(got, "inyong") {
+	if got := send("Kinsa ka?"); !strings.Contains(got, "Si Rem ni") {
 		t.Fatal(got)
 	}
 	if err := watchOrder(t.Context(), db, "123", "member", "abc"); err != nil {
@@ -88,7 +88,7 @@ func TestRemLanguagePerSender(t *testing.T) {
 	}))
 	notified := false
 	err := pollTracking(t.Context(), db, client, map[string]string{"123": "member"}, func(ctx context.Context, sender string, event orderEvent, msg string) error {
-		notified = strings.Contains(msg, "ihatod na karon")
+		notified = strings.Contains(msg, "out for delivery na")
 		return nil
 	})
 	if !notified || err != nil {
@@ -99,9 +99,9 @@ func TestRemLanguagePerSender(t *testing.T) {
 func TestLocalizedReview(t *testing.T) {
 	send := script(t, exchange{"/orders/abc", "", pendingQuote("AbCdEfGh123", time.Minute)}, exchange{"/capabilities", "", liveCaps}, exchange{"/orders/abc", "", pendingQuote("AbCdEfGh123", time.Minute)}, exchange{"/capabilities", "", preview})
 	send("language Tagalog", "Tagalog")
-	send("status abc", "KABUUAN: $31.25", "BUY "+code("AbCdEfGh123"), "Pat 1 Main", "Hat", "Monday", "1234")
+	send("status abc", "TOTAL: $31.25", "BUY "+code("AbCdEfGh123"), "Pat 1 Main", "Hat", "Monday", "1234")
 	send("language Cebuano", "Bisaya")
-	send("status", "TIBUOK BAYRAN: $31.25", "Praktis ra ni", "Pat 1 Main", "Hat", "Monday", "1234")
+	send("status", "TOTAL: $31.25", "Practice pa lang ni", "Pat 1 Main", "Hat", "Monday", "1234")
 	send("buy "+code("AbCdEfGh123"), "Naka-off")
 }
 

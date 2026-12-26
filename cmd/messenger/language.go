@@ -66,11 +66,11 @@ func detectLanguage(text string, current language) language {
 		}
 		for _, w := range strings.FieldsFunc(word, func(r rune) bool { return !unicode.IsLetter(r) }) {
 			switch w {
-			case "tagalog", "filipino", "ano", "anong", "alin", "aling", "saan", "nasaan", "nasan", "magkano", "paano", "bakit", "gaano", "kailan", "paki", "patingin", "pakilagay", "pakidagdag", "pakicheck", "pakitingin", "pakita", "pakibigay", "pakibili", "pakitanong", "pakiadd", "pakiorder", "parating", "nandito", "nasa", "sino", "magandang", "gano", "kailangang", "akin", "natin", "namin", "nyo", "niyo", "nang", "din", "rin", "ganyan", "ngayon", "nalang", "ngaun", "paadd", "idagdag", "dagdagan", "lagay", "ilagay", "tanggalin", "bili", "bilhin", "lahat", "ito", "itong", "nito", "yan", "iyan", "niyan", "aking", "yung", "nung", "meron", "mayroon", "hindi", "po", "opo", "dalawa", "isa", "tatlo", "presyo", "maganda", "mura":
+			case "tagalog", "filipino", "ano", "anong", "alin", "aling", "saan", "nasaan", "nasan", "magkano", "paano", "bakit", "gaano", "kailan", "paki", "patingin", "pakilagay", "pakidagdag", "pakicheck", "pakitingin", "pakita", "pakibigay", "pakibili", "pakitanong", "pakiadd", "pakiorder", "parating", "nandito", "nasa", "sino", "magandang", "gano", "kailangang", "akin", "natin", "namin", "nyo", "niyo", "nang", "din", "rin", "ganyan", "ngayon", "ngaun", "paadd", "idagdag", "dagdagan", "lagay", "ilagay", "tanggalin", "bili", "bilhin", "lahat", "ito", "itong", "nito", "yan", "iyan", "niyan", "aking", "yung", "nung", "meron", "mayroon", "hindi", "po", "opo", "dalawa", "isa", "tatlo", "presyo", "maganda", "mura":
 				tl++
-			case "cebuano", "bisaya", "binisaya", "unsa", "unsay", "unsang", "asa", "asay", "diin", "pila", "pilay", "tagpila", "tagpilay", "kanus", "ngano", "nganong", "giunsa", "unsaon", "palihog", "palihug", "kinsa", "gikan", "sulod", "pud", "ni", "nangita", "pwedi", "moabot", "maabot", "kadtong", "kining", "kaning", "ning", "anhi", "nindot", "ipakita", "tanawa", "kuhaa", "ibutang", "idugang", "dugangi", "isud", "palita", "mopalit", "ganahan", "akong", "akoa", "nako", "nimo", "imoha", "imong", "kini", "kadto", "kana", "kani", "ani", "niana", "niini", "ana", "naa", "naay", "dili", "diri", "didto", "ra", "gyud", "jud", "baligya", "duha", "tulo", "kaayo", "karon", "ug", "og", "saon", "maayong", "barato":
+			case "cebuano", "bisaya", "binisaya", "unsa", "unsay", "unsang", "asa", "asay", "diin", "pila", "pilay", "tagpila", "tagpilay", "kanus", "ngano", "nganong", "giunsa", "unsaon", "palihog", "palihug", "kinsa", "gikan", "sulod", "pud", "ni", "nangita", "pwedi", "moabot", "maabot", "kadtong", "kining", "kaning", "ning", "anhi", "nindot", "ipakita", "tanawa", "kuhaa", "ibutang", "idugang", "dugangi", "isud", "palita", "mopalit", "ganahan", "akong", "akoa", "nako", "nimo", "imoha", "imong", "kini", "kadto", "kana", "kani", "ani", "niana", "niini", "ana", "naa", "naay", "dili", "diri", "didto", "ra", "gyud", "jud", "baligya", "duha", "tulo", "kaayo", "kaau", "kabuok", "dli", "unya", "karon", "ug", "og", "saon", "maayong", "barato":
 				ceb++
-			case "kamusta", "kumusta", "pwede", "puwede", "gusto", "ko", "lang", "wala", "salamat":
+			case "kamusta", "kumusta", "pwede", "puwede", "gusto", "ko", "lang", "wala", "salamat", "nalang":
 				shared++
 			case "my", "what", "how", "when", "where", "which", "why", "can", "could", "please", "show", "check", "much", "would", "want", "this", "these", "those", "hello", "english", "thanks", "give", "the", "is", "price", "does", "cost", "who", "find", "look", "two", "one", "three", "put", "list":
 				en++
@@ -107,15 +107,15 @@ func (c *conversation) chooseLanguage(ctx context.Context, text string) string {
 		case "english", "en":
 			c.fixed = true
 			c.lang = english
-			reply = "I'll reply in English."
+			reply = "Okay, English it is."
 		case "tagalog", "filipino", "tl":
 			c.fixed = true
 			c.lang = tagalog
-			reply = "Sasagot ako sa Tagalog."
+			reply = "Sige, Tagalog na tayo."
 		case "cebuano", "bisaya", "ceb":
 			c.fixed = true
 			c.lang = cebuano
-			reply = "Motubag ko sa Bisaya."
+			reply = "Sige, Bisaya na ta."
 		default:
 			return languageHelp
 		}
@@ -155,10 +155,10 @@ func greeting(text string) bool {
 func (l language) intro() string {
 	switch l {
 	case cebuano:
-		return "Hi! Ako si Rem, inyong itom ug kapehon nga mini dachshund. 🐾"
+		return "Hi! Si Rem ni, ang mini dachshund nga tig-order sa Amazon 🐾"
 	case tagalog:
-		return "Hi! Ako si Rem, ang itim at kayumanggi ninyong mini dachshund. 🐾"
+		return "Hi! Si Rem ito, ang mini dachshund na taga-order sa Amazon 🐾"
 	default:
-		return "Hi! I'm Rem, your black-and-brown mini dachshund. 🐾"
+		return "Hi! It's Rem, the mini dachshund who does the Amazon orders 🐾"
 	}
 }

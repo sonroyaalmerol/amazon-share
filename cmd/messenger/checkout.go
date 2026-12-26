@@ -329,8 +329,8 @@ func (c *conversation) cart(ctx context.Context, manage bool) string {
 	}
 	c.step = askPrice
 	b.WriteString("\n\n" + c.lang.format("Send to: %s", c.draft.Address))
-	b.WriteString("\n" + c.lang.text("For a different address, reply ADDRESS."))
-	b.WriteString("\n\n" + c.lang.text("Shall I check the full price with tax and delivery? Reply YES.\nNothing is bought yet. To add something else, send me another link."))
+	b.WriteString("\n" + c.lang.text("Wrong address? Reply ADDRESS."))
+	b.WriteString("\n\n" + c.lang.text("Want me to check the total with tax and delivery? Nothing gets bought yet.\nIf you want to add something, just send another link."))
 	return b.String()
 }
 
@@ -495,14 +495,14 @@ func (c *conversation) checkout(ctx context.Context, messageID string) string {
 	c.last = o.ID
 	c.clearDraft()
 	c.step = askResume
-	return c.lang.text("Okay! I'm asking Amazon for the full price.") + " " + c.follow(ctx, o.ID)
+	return c.lang.text("Okay, I'll check the total with Amazon.") + " " + c.follow(ctx, o.ID)
 }
 
 func (c *conversation) follow(ctx context.Context, id string) string {
 	if err := watchOrder(ctx, c.db, c.sender, c.token, id); err != nil {
 		return c.lang.text("Reply STATUS in a few minutes to check.")
 	}
-	return c.lang.text("I'll message you here as soon as I hear back.")
+	return c.lang.text("I'll message you here when there's news.")
 }
 
 func (c *conversation) clearDraft() {

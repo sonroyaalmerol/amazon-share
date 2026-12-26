@@ -47,7 +47,7 @@ func TestCatalogReply(t *testing.T) {
 	inputs := []string{"asin B012345678", "https://amazon.ca/dp/B012345678", "https://www.amazon.ca/hat/dp/b012345678/ref=abc?tag=private",
 		"https://amazon.ca/gp/product/B012345678?tag=private", "https://amazon.ca/gp/aw/d/B012345678"}
 	for _, text := range inputs {
-		if got := catalogReply(t.Context(), client, "member", text); !strings.HasPrefix(got, "Hat\nPrice: $15\n") {
+		if got := catalogReply(t.Context(), client, "member", text); !strings.HasPrefix(got, "Hat\nIt's $15.\n") {
 			t.Errorf("unexpected result for %q", text)
 		}
 	}

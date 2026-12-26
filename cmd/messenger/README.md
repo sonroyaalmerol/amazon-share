@@ -53,7 +53,7 @@ Share a product from the Amazon app or send its link. The bot asks one question 
 
 1. It shows the product and asks how many. Reply with a number, or `CHOICES` to pick another color, size or style. Amazon.ca, Amazon.com, `a.co` and `amzn.to` links use the Canadian offer.
 2. It asks where to send it. Reply with the number of an address from your Amazon Share history or type one exactly as saved on Amazon, including recipient and unit. With a single known address it fills that in and shows it. Reply `ADDRESS` to change it. The client cannot browse the Amazon address book or add an address.
-3. It asks to check the full price. Reply `YES` to request a quote, or send another link to add up to ten products. Nothing is bought at this point.
+3. It offers to check the total. Reply `YES` to request a quote, or send another link to add up to ten products. Nothing is bought at this point.
 4. It sends the items, address, card, delivery and total in CAD. Reply with a number for a different delivery, `EDIT` to change items or `CANCEL` to stop. Each change needs a fresh quote.
 5. To buy in live mode, reply `BUY` and the four digits shown. The digits come from that exact quote, so an old message or a plain `YES` cannot buy anything. In preview mode the workflow ends here.
 6. Reply `ORDERS` for history and a number to see one. If an order needs to be checked, ask the owner to [check Amazon](../../README.md#recovery) before retrying. Never start a replacement purchase while the result is uncertain.
@@ -67,6 +67,8 @@ Messenger checks for updates every ten seconds while connected. The API checks a
 ## Languages
 
 The bot introduces itself as Rem and replies in English, Tagalog or Cebuano. It follows the language of each sender's messages, including mixed ones, and keeps the last choice through short commands, order updates and restarts. Detection uses a local word list. A shared link with English text or a single English word does not switch an established Tagalog or Cebuano chat.
+
+Replies use everyday mixed Tagalog-English and Cebuano-English in standard spelling. Short answers can be casual, like `duha lang`, `isa po`, `cge` or `huwag na`. `Dili una` or `huwag muna` leaves an order under review open.
 
 Send `language Tagalog`, `language Cebuano` or `language English` to fix the reply language and `language auto` to follow messages again. Commands, product names, addresses, prices and confirmation codes stay the same in every language.
 

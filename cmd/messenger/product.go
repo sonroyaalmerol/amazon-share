@@ -120,7 +120,7 @@ func (s productSelection) summary() string {
 	if p.Price == "" {
 		lines = append(lines, s.lang.text("I can't see the price yet. I'll show you the full price before you buy anything."))
 	} else {
-		lines = append(lines, s.lang.format("Price: %s", p.Price))
+		lines = append(lines, s.lang.format("It's %s.", p.Price))
 	}
 	if len(s.Item.Variant) > 0 {
 		lines = append(lines, s.lang.format("Selected: %s", choiceLabel(s.Item.Variant)))
@@ -149,13 +149,13 @@ func (s productSelection) summary() string {
 	if problem := s.unavailable(); problem != "" {
 		lines = append(lines, problem)
 	} else {
-		lines = append(lines, s.lang.text("How many would you like? Reply with a number, like 1."))
+		lines = append(lines, s.lang.text("How many do you want?"))
 		if n := p.Quantities; len(n) > 0 && len(n) < 10 {
 			lines = append(lines, s.lang.format("You can order: %s.", numberList(n)))
 		}
 	}
 	if len(p.Variants) > 1 {
-		lines = append(lines, s.lang.text("To see other colors, sizes or styles, reply CHOICES."))
+		lines = append(lines, s.lang.text("Want another color, size or style? Reply CHOICES."))
 	}
 	return strings.Join(lines, "\n")
 }
@@ -208,7 +208,7 @@ func (s *productSelection) handle(ctx context.Context, client *http.Client, toke
 			}
 			ids := slices.Sorted(maps.Keys(p.Variants))
 			if cmd == "variants" {
-				return s.lang.text("Which one would you like?") + "\n" + s.productPage(ids, arg, "variants", p.Variants) + "\n\n" + s.lang.text("Reply with the number."), true
+				return s.lang.text("Which one do you want?") + "\n" + s.productPage(ids, arg, "variants", p.Variants) + "\n\n" + s.lang.text("Just send me the number."), true
 			}
 			n, _ := strconv.Atoi(arg)
 			if n < 1 || n > len(ids) {
