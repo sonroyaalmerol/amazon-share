@@ -617,7 +617,6 @@ func cartSessionServe(t *testing.T, handler http.Handler) (session, func()) {
 	t.Helper()
 	b := testBrowser(t)
 	b.limits.step = 5 * time.Second
-	b.limits.poll = 50 * time.Millisecond
 	server := httptest.NewServer(handler)
 	b.origin = server.URL
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)

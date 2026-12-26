@@ -1,4 +1,4 @@
-state => {
+(state, wakeAfter, textWithout) => {
     const {step, origin, overrides, pair, order, allowCanadianDollarSign, arg: cartArg} = state
     const lines = state.lines ?? []
     const owned = state.owned ?? []
@@ -64,12 +64,14 @@ state => {
     const cardChangeInterval = state.cardChangeMs
     const paymentInstrument = 'input[name="ppw-instrumentRowSelection"]'
     const visible = el => el.checkVisibility({opacityProperty: true, visibilityProperty: true}) && el.getClientRects().length
-    const all = (key, root = document) => [...root.querySelectorAll(selectors[key])].filter(visible)
-    const one = (key, root) => {
-        const matches = all(key, root)
+    const visibleMatches = (selector, root = document) => [...root.querySelectorAll(selector)].filter(visible)
+    const oneVisible = (selector, root) => {
+        const matches = visibleMatches(selector, root)
         check(matches.length <= 1)
         return matches[0]
     }
+    const all = (key, root) => visibleMatches(selectors[key], root)
+    const one = (key, root) => oneVisible(selectors[key], root)
     const text = el => el.innerText.trim().replace(/\s+/g, ' ')
     const rawText = el => el.textContent.trim().replace(/\s+/g, ' ')
     const click = el => {
@@ -515,13 +517,14 @@ state => {
                 check(text(change) === changeLabel)
                 window.cardChangeAt = Date.now()
                 click(change)
-                return ''
+                return wakeAfter(cardChangeInterval)
             }
             if (!change || change.matches(disabledControl) || text(change) !== changeLabel) return ''
-            if (Date.now() - window.cardChangeAt < cardChangeInterval) return ''
+            const remaining = window.cardChangeAt + cardChangeInterval - Date.now()
+            if (remaining > 0) return wakeAfter(remaining)
             window.cardChangeAt = Date.now()
             click(change)
-            return ''
+            return wakeAfter(cardChangeInterval)
         }
         if (!location.pathname.endsWith('/pay') || !document.querySelector(paymentInstrument)) return ''
         check(addressMatches())
@@ -566,6 +569,7 @@ state => {
     const asinTestID = '[data-testid^="Item_asin_"]'
     const labelTag = 'label'
     const deliveryRow = '.edg-option-in-tango'
+    const deliveryMessage = row => oneVisible('.col-delivery-message', row)
     const radioInput = 'input[type="radio"]'
     const cadAmount = `(?:CAD\\s*\\$?|CDN\\$|\\$)\\s*(\\d{1,${maxDollarDigits}})\\.(\\d{2})`
     const amountPrice = value => {
@@ -685,10 +689,9 @@ state => {
                     check(!input.checked)
                     continue
                 }
-                const messageEl = row?.querySelector('.col-delivery-message')
-                const priceEl = row?.querySelector('.col-delivery-price')
+                const messageEl = deliveryMessage(row)
+                const priceEl = oneVisible('.col-delivery-price', row)
                 check(messageEl && priceEl)
-                check(visible(messageEl) && visible(priceEl))
                 const label = deliveryLabel(messageEl)
                 check(label.length > 0 && !/\border within\b/i.test(label))
                 const price = parseOptionPrice(text(priceEl))
@@ -835,10 +838,7 @@ state => {
                 })
                 const hiddenOptions = hiddenDeliveryRows(item)
                 const hidden = [...widgets, ...hiddenOptions]
-                const displays = hidden.map(el => el.style.display)
-                for (const el of hidden) el.style.display = 'none'
-                const remaining = text(item)
-                hidden.forEach((el, index) => { el.style.display = displays[index] })
+                const remaining = textWithout(item, hidden)
                 check(!recurring.test(remaining))
             }
         } else {
@@ -846,8 +846,8 @@ state => {
         }
         const noRushChecked = canadianCheckout && [...document.querySelectorAll(radioInput)].some(input => {
             if (!input.checked) return false
-            const row = radioRow(input)
-            const label = row?.querySelector('.col-delivery-message span.a-text-bold')
+            const message = deliveryMessage(radioRow(input))
+            const label = message && visibleMatches('span.a-text-bold', message)[0]
             return label ? /^no-rush\b/i.test(text(label)) : false
         })
         const rewardRows = summaryRows.filter(row => text(row.previousElementSibling) === 'No-Rush Reward:')
@@ -880,10 +880,7 @@ state => {
         const promotionCells = promotionRow ? [promotionRow, promotionRow.previousElementSibling] : []
         const discountCells = shippingDiscountRow && shippingDiscountCents < 0 ? [shippingDiscountRow, shippingDiscountRow.previousElementSibling] : []
         const hiddenCells = [...rewardCells, ...promotionCells, ...discountCells]
-        const hiddenDisplays = hiddenCells.map(el => el.style.display)
-        for (const el of hiddenCells) el.style.display = 'none'
-        const summaryText = text(summary)
-        hiddenCells.forEach((el, index) => { el.style.display = hiddenDisplays[index] })
+        const summaryText = textWithout(summary, hiddenCells)
         check(!/gift[\s-]*(card|certificate)|reward|points|balance|credit|instal+ment|split|financing|affirm|pay later|subscri|recurring|USD|US\$|-\s*\$/i.test(extra+' '+summaryText))
         const amount = text(total)
         const currency = one('currency')
@@ -947,9 +944,9 @@ state => {
         const previous = window.amazonShareQuoteCheck
         if (!previous || previous.snapshot !== snapshot) {
             window.amazonShareQuoteCheck = {snapshot, at: now}
-            return ''
+            return wakeAfter(quoteSettleMs)
         }
-        if (now - previous.at < quoteSettleMs) return ''
+        if (now - previous.at < quoteSettleMs) return wakeAfter(previous.at + quoteSettleMs - now)
         window.amazonShareQuoteCheck = undefined
         if (state.maxTotalCents > 0) check(cents <= state.maxTotalCents)
         if (step === 'preview') return JSON.stringify(quote)

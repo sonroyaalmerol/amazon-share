@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/go-rod/rod"
+	"github.com/go-rod/rod/lib/cdp"
 	"github.com/go-rod/rod/lib/launcher"
 	"github.com/go-rod/rod/lib/proto"
 )
@@ -36,9 +37,14 @@ type Config struct {
 	disableComponentUpdate  bool
 }
 
+type hexiumProcess struct {
+	pid    int
+	exited <-chan struct{}
+}
+
 type Browser struct {
+	hexiumProcess
 	client                  *rod.Browser
-	pid                     int
 	lock                    *os.File
 	origin                  string
 	selectors               map[string]string
@@ -53,7 +59,6 @@ type limits struct {
 	shutdownWait time.Duration
 	tabOpenWait  time.Duration
 	step         time.Duration
-	poll         time.Duration
 	restore      time.Duration
 	moveBack     time.Duration
 	clear        time.Duration
@@ -70,7 +75,6 @@ const (
 	tabOpenTimeout = 10 * time.Second
 	launchTimeout  = 30 * time.Second
 	stepTimeout    = 15 * time.Second
-	pollInterval   = 200 * time.Millisecond
 	quoteSettle    = time.Second
 	cardChange     = 2 * time.Second
 )
@@ -155,72 +159,90 @@ func Open(cfg Config, headed bool) (*Browser, error) {
 	if cfg.disableComponentUpdate {
 		l.Set("disable-component-update")
 	}
-	pid, url, err := launchHexium(binary, l.FormatArgs())
+	process, url, err := launchHexium(binary, l.FormatArgs())
 	if err != nil {
 		releaseProfile(lock)
 		return nil, err
 	}
 	client := rod.New().ControlURL(url).NoDefaultDevice()
 	if err := client.Connect(); err != nil {
-		killHexium(pid)
+		process.kill()
 		releaseProfile(lock)
 		return nil, err
 	}
-	return &Browser{client: client, pid: pid, lock: lock, origin: defaultOrigin, selectors: cfg.Selectors, allowCanadianDollarSign: cfg.AllowCanadianDollarSign}, nil
+	return &Browser{client: client, hexiumProcess: process, lock: lock, origin: defaultOrigin, selectors: cfg.Selectors, allowCanadianDollarSign: cfg.AllowCanadianDollarSign}, nil
 }
 
-func launchHexium(binary string, args []string) (int, string, error) {
+func launchHexium(binary string, args []string) (hexiumProcess, string, error) {
 	cmd := exec.Command(binary, args...)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true, Pdeathsig: syscall.SIGKILL}
-	stderr, err := cmd.StderrPipe()
+	stderr, writer, err := os.Pipe()
 	if err != nil {
-		return 0, "", err
+		return hexiumProcess{}, "", err
 	}
+	cmd.Stderr = writer
 	started := make(chan error, 1)
-	found := make(chan string, 1)
+	exited := make(chan struct{})
 	go func() {
 		runtime.LockOSThread()
-		if err := cmd.Start(); err != nil {
-			started <- err
-			return
+		defer stderr.Close()
+		defer close(exited)
+		err := cmd.Start()
+		writer.Close()
+		started <- err
+		if err == nil {
+			cmd.Wait()
 		}
-		started <- nil
+	}()
+	if err := <-started; err != nil {
+		return hexiumProcess{}, "", err
+	}
+	process := hexiumProcess{pid: cmd.Process.Pid, exited: exited}
+	found := make(chan string, 1)
+	go func() {
+		defer close(found)
 		reader := bufio.NewReader(stderr)
 		for {
 			line, err := reader.ReadString('\n')
 			if index := strings.Index(line, "ws://"); index >= 0 {
 				found <- strings.TrimSpace(line[index:])
-				break
+				io.Copy(io.Discard, reader)
+				return
 			}
 			if err != nil {
-				killHexium(cmd.Process.Pid)
-				break
+				return
 			}
 		}
-		close(found)
-		io.Copy(io.Discard, reader)
-		cmd.Wait()
 	}()
-	if err := <-started; err != nil {
-		return 0, "", err
-	}
 	timer := time.NewTimer(launchTimeout)
 	defer timer.Stop()
 	select {
 	case url := <-found:
 		if url != "" {
-			return cmd.Process.Pid, url, nil
+			return process, url, nil
 		}
-		return 0, "", errors.New("Hexium exited before it reported its DevTools address")
+		process.kill()
+		return hexiumProcess{}, "", errors.New("Hexium exited before it reported its DevTools address")
 	case <-timer.C:
-		killHexium(cmd.Process.Pid)
-		return 0, "", errors.New("Hexium did not report its DevTools address in time")
+		process.kill()
+		return hexiumProcess{}, "", errors.New("Hexium did not report its DevTools address in time")
 	}
 }
 
-func killHexium(pid int) {
-	syscall.Kill(-pid, syscall.SIGKILL)
-	syscall.Kill(pid, syscall.SIGKILL)
+func (p hexiumProcess) kill() {
+	if p.pid <= 0 {
+		return
+	}
+	select {
+	case <-p.exited:
+		return
+	default:
+	}
+	syscall.Kill(-p.pid, syscall.SIGKILL)
+	syscall.Kill(p.pid, syscall.SIGKILL)
+	if !p.waitForExit(killWait) {
+		log.Print("Hexium survived SIGKILL. Check the process list before the next run.")
+	}
 }
 
 func (b *Browser) Close() {
@@ -243,23 +265,18 @@ func (b *Browser) Close() {
 		return
 	}
 	log.Print("Hexium did not exit cleanly. Killing it. Check the saved session.")
-	if b.pid > 0 {
-		killHexium(b.pid)
-	}
-	if !b.waitForExit(killWait) {
-		log.Print("Hexium survived SIGKILL. Check the process list before the next run.")
-	}
+	b.kill()
 }
 
-func (b *Browser) waitForExit(limit time.Duration) bool {
-	deadline := time.Now().Add(limit)
-	for b.pid > 0 && syscall.Kill(b.pid, 0) == nil {
-		if time.Now().After(deadline) {
-			return false
-		}
-		time.Sleep(25 * time.Millisecond)
+func (p hexiumProcess) waitForExit(limit time.Duration) bool {
+	timer := time.NewTimer(limit)
+	defer timer.Stop()
+	select {
+	case <-p.exited:
+		return true
+	case <-timer.C:
+		return false
 	}
-	return true
 }
 
 func (b *Browser) openTab(ctx context.Context, url string) (*rod.Page, error) {
@@ -390,7 +407,12 @@ func (b *Browser) Check(ctx context.Context) (int, error) {
 }
 
 //go:embed checkout.js
-var script string
+var checkoutScript string
+
+//go:embed wait.js
+var waitScript string
+
+var script = "(state,timeout)=>(" + waitScript + ")(state,timeout," + checkoutScript + ")"
 
 type cartRowRef struct {
 	RowID string `json:"row_id"`
@@ -485,45 +507,69 @@ func (s *session) stepArg(name, arg string) (string, error) {
 	ctx, cancel := context.WithTimeout(s.page.GetContext(), valueOr(s.browser.limits.step, stepTimeout))
 	defer cancel()
 	p := s.page.Context(ctx)
+	state := checkoutState{
+		Step:                    name,
+		Origin:                  s.browser.origin,
+		Overrides:               s.browser.selectors,
+		Pair:                    s.pair,
+		Order:                   s.order,
+		AllowCanadianDollarSign: s.browser.allowCanadianDollarSign,
+		Lines:                   s.lines,
+		Owned:                   s.owned,
+		Choices:                 s.choices,
+		Quoted:                  s.quoted,
+		MaxTotalCents:           s.maxTotalCents,
+		Arg:                     arg,
+		QuoteSettleMs:           s.browser.limits.quoteSettleMs(),
+		CardChangeMs:            s.browser.limits.cardChangeMs(),
+	}
+	deadline, _ := ctx.Deadline()
+	timedOut := func(cause error, maybeRan bool) error {
+		return &stepNotRun{step: name, message: fmt.Sprintf("waiting for %s: %v", name, cause), cause: cause, maybeRan: maybeRan}
+	}
 	for {
 		doc, err := p.Evaluate(rod.Eval("() => document").ByObject())
 		if err != nil {
 			if ctx.Err() != nil {
-				return "", &stepNotRun{step: name, message: fmt.Sprintf("waiting for %s: %v", name, ctx.Err()), cause: ctx.Err()}
+				return "", timedOut(ctx.Err(), false)
 			}
 			return "", &stepNotRun{step: name, message: fmt.Sprintf("cannot access %s page", name), cause: err}
 		}
-		state := checkoutState{
-			Step:                    name,
-			Origin:                  s.browser.origin,
-			Overrides:               s.browser.selectors,
-			Pair:                    s.pair,
-			Order:                   s.order,
-			AllowCanadianDollarSign: s.browser.allowCanadianDollarSign,
-			Lines:                   s.lines,
-			Owned:                   s.owned,
-			Choices:                 s.choices,
-			Quoted:                  s.quoted,
-			MaxTotalCents:           s.maxTotalCents,
-			Arg:                     arg,
-			QuoteSettleMs:           s.browser.limits.quoteSettleMs(),
-			CardChangeMs:            s.browser.limits.cardChangeMs(),
+		remaining := time.Until(deadline)
+		if ctx.Err() != nil {
+			_ = p.Release(doc)
+			return "", timedOut(ctx.Err(), false)
 		}
-		result, err := p.Evaluate(rod.Eval(script, state).This(doc))
+		result, err := p.Evaluate(rod.Eval(script, state, remaining.Milliseconds()).This(doc).ByObject())
 		_ = p.Release(doc)
 		if err != nil {
 			if ctx.Err() != nil {
-				return "", &stepNotRun{step: name, message: fmt.Sprintf("waiting for %s: %v", name, ctx.Err()), cause: ctx.Err(), maybeRan: true}
+				return "", timedOut(ctx.Err(), true)
+			}
+			if errors.As(err, new(*rod.ObjectNotFoundError)) || errors.Is(err, cdp.ErrObjNotFound) {
+				continue
 			}
 			return "", &stepFailure{step: name, thrown: errors.As(err, new(*rod.EvalError))}
 		}
-		if value := result.Value.Str(); value != "" {
-			return value, nil
+		if result.Subtype != proto.RuntimeRemoteObjectSubtypePromise {
+			return result.Value.Str(), nil
 		}
-		select {
-		case <-ctx.Done():
-			return "", &stepNotRun{step: name, message: fmt.Sprintf("waiting for %s: %v", name, ctx.Err()), cause: ctx.Err()}
-		case <-time.After(valueOr(s.browser.limits.poll, pollInterval)):
+		event, err := (proto.RuntimeAwaitPromise{PromiseObjectID: result.ObjectID, ReturnByValue: true}).Call(p)
+		_ = p.Release(result)
+		if ctx.Err() != nil {
+			return "", timedOut(ctx.Err(), false)
+		}
+		if err != nil {
+			if errors.Is(err, cdp.ErrCtxDestroyed) || errors.Is(err, cdp.ErrCtxNotFound) || errors.Is(err, cdp.ErrObjNotFound) {
+				continue
+			}
+			return "", &stepNotRun{step: name, message: fmt.Sprintf("cannot observe %s page", name), cause: err}
+		}
+		if event.ExceptionDetails != nil {
+			return "", &stepFailure{step: name, thrown: true}
+		}
+		if !event.Result.Value.Bool() {
+			return "", timedOut(context.DeadlineExceeded, false)
 		}
 	}
 }

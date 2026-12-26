@@ -214,6 +214,7 @@ func (c *cartSite) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 var (
+	sharedSlots   = make(chan struct{}, 4)
 	sharedOnce    sync.Once
 	sharedBrowser *Browser
 	sharedProfile string
@@ -256,6 +257,8 @@ func sharedHexium(t *testing.T) *Browser {
 func testBrowser(t *testing.T) *Browser {
 	t.Helper()
 	base := sharedHexium(t)
+	sharedSlots <- struct{}{}
+	t.Cleanup(func() { <-sharedSlots })
 	incognito, err := base.client.Incognito()
 	if err != nil {
 		t.Fatal(err)
@@ -498,12 +501,23 @@ func TestLaunchKillsHexiumWhenStderrCloses(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	deadline := time.Now().Add(5 * time.Second)
-	for processRunning(pid) {
-		if time.Now().After(deadline) {
-			t.Fatalf("want the browser pid %d killed once its stderr closed without an address, still running after 5 seconds", pid)
-		}
-		time.Sleep(50 * time.Millisecond)
+	if err := syscall.Kill(pid, 0); !errors.Is(err, syscall.ESRCH) {
+		t.Fatalf("want browser pid %d reaped before launch returns, got %v", pid, err)
+	}
+}
+
+func TestLaunchWaitsForBrowserNotInheritedStderr(t *testing.T) {
+	script := "trap 'exit 0' USR1; sleep 30 & echo ws://localhost >&2; wait"
+	process, _, err := launchHexium("/bin/sh", []string{"-c", script})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer syscall.Kill(-process.pid, syscall.SIGKILL)
+	if err := syscall.Kill(process.pid, syscall.SIGUSR1); err != nil {
+		t.Fatal(err)
+	}
+	if !process.waitForExit(2 * time.Second) {
+		t.Fatal("browser exit blocked by a child holding stderr")
 	}
 }
 
@@ -804,9 +818,6 @@ func TestZeroLimitsKeepProductionValues(t *testing.T) {
 	var zero limits
 	if got := valueOr(zero.step, stepTimeout); got != 15*time.Second {
 		t.Fatalf("want the step limit 15s when unset, got %v", got)
-	}
-	if got := valueOr(zero.poll, pollInterval); got != 200*time.Millisecond {
-		t.Fatalf("want the poll interval 200ms when unset, got %v", got)
 	}
 	if got := zero.quoteSettleMs(); got != 1000 {
 		t.Fatalf("want the quote settle 1000ms when unset, got %d", got)

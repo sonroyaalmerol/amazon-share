@@ -4,12 +4,34 @@ async (origin, item, add) => {
     const visible = el => el?.checkVisibility({visibilityProperty:true}) && el.getClientRects().length
     const text = el => el.innerText.trim()
     const wait = async read => {
-        for (let n=0; n<80; n++) {
-            const result=read()
-            if (result) return result
-            await new Promise(resolve=>setTimeout(resolve,100))
+        const {promise,resolve,reject}=Promise.withResolvers()
+        const changes={subtree:true,childList:true,attributes:true,characterData:true}
+        let observed
+        const update=()=>{
+            try {
+                const frame=document.querySelector('#gc-iframe')?.contentDocument
+                if (frame && frame!==observed) {
+                    observer.observe(frame,changes)
+                    observed=frame
+                }
+                const result=read()
+                if (result) resolve(result)
+            } catch (err) {
+                reject(err)
+            }
         }
-        throw Error('selection not available')
+        const observer=new MutationObserver(update)
+        const deadline=setTimeout(()=>reject(Error('selection not available')),8000)
+        try {
+            observer.observe(document,changes)
+            document.addEventListener('load',update,true)
+            update()
+            return await promise
+        } finally {
+            clearTimeout(deadline)
+            observer.disconnect()
+            document.removeEventListener('load',update,true)
+        }
     }
     const equal = (a,b) => Object.keys(a).length === Object.keys(b).length &&
         Object.entries(a).every(([key,value])=>Object.hasOwn(b,key) && b[key]===value)
@@ -20,12 +42,56 @@ async (origin, item, add) => {
     const customize = document.querySelector('#gestalt-popover-button-announce')
     const product = {asin:item.asin,title:document.querySelector('#productTitle')?.innerText.trim()||'',
         customizable:!!visible(customize),ready:false}
-    const source = [...document.scripts].find(s=>s.textContent.includes('twister-js-init-dpx-data') &&
-        s.textContent.includes('"dimensionValuesDisplayData"'))?.textContent
-    if (source) {
-        const dimensions = JSON.parse(source.match(/"dimensions"\s*:\s*(\[[^\n]*?\])/)[1])
-        const rows = JSON.parse(source.match(/"dimensionValuesDisplayData"\s*:\s*(\{[^\n]*?\})\s*,/)[1])
-        check(Array.isArray(dimensions) && dimensions.every(k=>/^[a-zA-Z0-9_]+$/.test(k)))
+    const variantData = source => {
+        const tokens = /"(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*'|`(?:\\[\s\S]|[^`\\])*`|\/\/[^\n]*|\/\*[\s\S]*?\*\/|[{}[\]]/g
+        const stack = []
+        let data
+        for (const match of source.matchAll(tokens)) {
+            const token = match[0]
+            const current = stack.at(-1)
+            if (token.startsWith('"') && current?.opener==='{') {
+                const colon = /^\s*:\s*/.exec(source.slice(match.index+token.length))
+                if (!colon) continue
+                const key = JSON.parse(token)
+                if (current.rowIDs) {
+                    check(!current.rowIDs.has(key))
+                    current.rowIDs.add(key)
+                } else if (key==='dimensions' || key==='dimensionValuesDisplayData') {
+                    check(!Object.hasOwn(current.fields,key))
+                    const start = match.index+token.length+colon[0].length
+                    check(source[start]===(key==='dimensions'?'[':'{'))
+                    current.pending = key
+                }
+            } else if (token==='{' || token==='[') {
+                const key = current?.pending
+                if (current) current.pending = undefined
+                const frame = {opener:token,key,start:match.index,fields:{}}
+                if (key==='dimensionValuesDisplayData') frame.rowIDs = new Set()
+                stack.push(frame)
+            } else if (token==='}' || token===']') {
+                check(current?.opener===(token==='}'?'{':'['))
+                stack.pop()
+                if (current.key) {
+                    check(/^\s*[,}]/.test(source.slice(match.index+1)))
+                    stack.at(-1).fields[current.key] = JSON.parse(source.slice(current.start,match.index+1))
+                }
+                if (current.fields.dimensionValuesDisplayData) {
+                    check(!data && current.fields.dimensions)
+                    data = current.fields
+                }
+            }
+        }
+        check(data && !stack.length)
+        return data
+    }
+    const marker = 'twister-js-init-dpx-data'
+    const sources = [...document.scripts].filter(s=>(s.id===marker || s.textContent.includes(marker)) &&
+        s.textContent.includes('"dimensionValuesDisplayData"'))
+    if (sources.length) {
+        check(sources.length===1)
+        const {dimensions,dimensionValuesDisplayData:rows} = variantData(sources[0].textContent)
+        check(Array.isArray(dimensions) && dimensions.length<=16 && new Set(dimensions).size===dimensions.length &&
+            dimensions.every(k=>typeof k==='string' && /^[a-zA-Z0-9_]+$/.test(k)))
         product.variants = Object.create(null)
         for (const [id,values] of Object.entries(rows)) {
             if (!/^[A-Z0-9]{10}$/.test(id) || !Array.isArray(values) || values.length!==dimensions.length ||
@@ -46,7 +112,7 @@ async (origin, item, add) => {
     customize.click()
     const doc=await wait(()=>{
         const d=document.querySelector('#gc-iframe')?.contentDocument
-        return d?.location.origin===origin && d.location.pathname==='/customization/form' &&
+        return d?.location.origin===origin && d.location.pathname==='/customization/form' && d.readyState!=='loading' &&
             d.querySelector('.gc-component') && d
     })
     const clean = s=>s.trim().replace(/:\s*$/,'').trim()
@@ -117,6 +183,7 @@ async (origin, item, add) => {
             else button.click()
         }
         await new Promise(resolve=>doc.defaultView.requestAnimationFrame(()=>resolve()))
+        if (requested) await wait(()=>read()===requested)
         f.selected=read()
         if (requested) check(f.selected===requested)
         applied.set(el,read)

@@ -88,8 +88,8 @@ var addressPageByCase = map[string]string{
 	"duplicate address":  duplicateAddressPage,
 }
 
-func mutateOnSecondQuery(selector, mutation string) string {
-	return `<script>const q=Document.prototype.querySelectorAll;let n=0;Document.prototype.querySelectorAll=function(s){const r=q.call(this,s);if(s==='` + selector + `'&&n++===1){` + mutation + `return q.call(this,s)}return r}</script>`
+func mutateAfterFirstQuery(selector, mutation string) string {
+	return `<script>const q=Document.prototype.querySelectorAll;let n=0;Document.prototype.querySelectorAll=function(s){const r=q.call(this,s);if(s==='` + selector + `'&&n++===0)queueMicrotask(()=>{` + mutation + `});return r}</script>`
 }
 
 const delayedReviewPanel = `<section id="checkout-delivery-address-panel">` +
@@ -476,6 +476,33 @@ func TestCanadianCheckoutDelivery(t *testing.T) {
 				`const defs=document.querySelectorAll('.order-summary-line-definition'), total=defs[defs.length-1]; `+
 				`let n=10; Object.defineProperty(total, 'innerText', {get: function() { n++; return '$12.' + n }, set: function() {}}) })`,
 				deliveryBlock(0, "B000ABC123", 1, ""), deliveryBlock(1, "B000DEF456", 2, "")),
+			wantErr: context.DeadlineExceeded,
+		},
+		{
+			name:    "ambiguous visible delivery messages fail",
+			page:    strings.Replace(standardPage, "FREE</div>", "FREE</div>"+`<div class="col-delivery-message">Later</div>`, 1),
+			wantErr: errVerification,
+		},
+		{
+			name:    "ambiguous visible delivery prices fail",
+			page:    strings.Replace(standardPage, "$5.99</div>", "$5.99</div>"+`<div class="col-delivery-price">$9.99</div>`, 1),
+			wantErr: errVerification,
+		},
+		{
+			name: "hidden delivery copies do not mask the visible option",
+			page: strings.Replace(standardPage, `<div class="a-column col-delivery-message">`,
+				`<div hidden class="col-delivery-message"><span class="a-text-bold">Later</span></div>`+
+					`<div hidden class="col-delivery-price">$9.99</div><div class="a-column col-delivery-message">`, 1),
+			check: func(t *testing.T, quote Quote) {
+				if quote.Shipments[0].Selected != (Option{"Fastest Today 5 p.m. - 10 p.m.", 0}) {
+					t.Fatalf("want the visible Fastest option, got %+v", quote.Shipments)
+				}
+			},
+		},
+		{
+			name: "hidden delivery no-rush copy cannot justify a reward",
+			page: withReward(strings.Replace(standardPage, `<div class="a-column col-delivery-message">`,
+				`<div hidden class="col-delivery-message"><span class="a-text-bold">No-Rush</span></div><div class="a-column col-delivery-message">`, 1), "-$1.18"),
 			wantErr: context.DeadlineExceeded,
 		},
 		{
@@ -1013,8 +1040,8 @@ func TestCanadianCheckout(t *testing.T) {
 		{"wrong quantity", `<fieldset id="lineItemQuantity_2"><span data-a-selector="inner-value">2</span></fieldset>`, `<fieldset id="lineItemQuantity_2"><span data-a-selector="inner-value">3</span></fieldset>`, "", "", "", true, "failed preview verification"},
 		{"extra item", `</body>`, `<div class="checkout-experience-item-block"><span hidden data-testid="Item_asin_2_0_0">B000GHI789</span><fieldset id="lineItemQuantity_3"><span data-a-selector="inner-value">1</span></fieldset></div></body>`, "", "", "", true, "failed preview verification"},
 		{"id outside item", `<div class="checkout-experience-item-block"><span hidden data-testid="Item_asin_0_0_0">B000ABC123</span>`, `<span hidden data-testid="Item_asin_0_0_0">B000ABC123</span><div class="checkout-experience-item-block">`, "", "", "", true, "failed preview verification"},
-		{"late item", `<span hidden data-testid="Item_asin_0_0_0">B000ABC123</span>`, mutateOnSecondQuery(`[data-testid^="Item_asin_"]`, `const b=document.querySelector('.checkout-experience-item-block'),e=document.createElement('span');e.hidden=true;e.dataset.testid='Item_asin_0_0_0';e.textContent='B000ABC123';b.appendChild(e);`), "", "", "", true, ""},
-		{"late line", "<div class=\"checkout-experience-item-block\"><span hidden data-testid=\"Item_asin_0_0_0\">B000ABC123</span>\n<fieldset id=\"lineItemQuantity_1\"><span data-a-selector=\"inner-value\">1</span></fieldset></div>", `<span hidden data-testid="Item_asin_0_0_0">B000ABC123</span>` + mutateOnSecondQuery(`.checkout-experience-item-block`, `const d=document.createElement('div');d.className='checkout-experience-item-block';d.innerHTML='<fieldset id="lineItemQuantity_1"><span data-a-selector="inner-value">1</span></fieldset>';d.prepend(document.querySelector('[data-testid^="Item_asin_"]'));document.body.append(d);`), "", "", "", true, ""},
+		{"late item", `<span hidden data-testid="Item_asin_0_0_0">B000ABC123</span>`, mutateAfterFirstQuery(`[data-testid^="Item_asin_"]`, `const b=document.querySelector('.checkout-experience-item-block'),e=document.createElement('span');e.hidden=true;e.dataset.testid='Item_asin_0_0_0';e.textContent='B000ABC123';b.appendChild(e);`), "", "", "", true, ""},
+		{"late line", "<div class=\"checkout-experience-item-block\"><span hidden data-testid=\"Item_asin_0_0_0\">B000ABC123</span>\n<fieldset id=\"lineItemQuantity_1\"><span data-a-selector=\"inner-value\">1</span></fieldset></div>", `<span hidden data-testid="Item_asin_0_0_0">B000ABC123</span>` + mutateAfterFirstQuery(`.checkout-experience-item-block`, `const d=document.createElement('div');d.className='checkout-experience-item-block';d.innerHTML='<fieldset id="lineItemQuantity_1"><span data-a-selector="inner-value">1</span></fieldset>';d.prepend(document.querySelector('[data-testid^="Item_asin_"]'));document.body.append(d);`), "", "", "", true, ""},
 		{"late quantity", `<fieldset id="lineItemQuantity_1"><span data-a-selector="inner-value">1</span></fieldset>`, `<fieldset id="lineItemQuantity_1"></fieldset><script>setTimeout(function(){document.getElementById('lineItemQuantity_1').innerHTML='<span data-a-selector="inner-value">1</span>'},600)</script>`, "", "", "", true, ""},
 		{"missing item", `<span hidden data-testid="Item_asin_0_0_0">B000ABC123</span>`, "", "", "", "", true, "waiting for preview: context deadline exceeded"},
 		{"missing ordered block", `<div class="checkout-experience-item-block"><span hidden data-testid="Item_asin_1_0_0">B000DEF456</span>
