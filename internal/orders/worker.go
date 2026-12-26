@@ -27,28 +27,53 @@ func (s *Server) Run(ctx context.Context) error {
 		return busy
 	}
 	defer s.worker.Unlock()
-	check := time.NewTicker(time.Minute)
-	defer check.Stop()
-	track := time.NewTicker(pollInterval)
-	defer track.Stop()
-	poll := true
+	var trackAt time.Time
 	for ctx.Err() == nil {
-		if err := s.process(ctx, poll); err != nil {
+		poll := trackAt.IsZero() || !s.now().Before(trackAt)
+		next, err := s.processOrders(ctx, poll)
+		if err != nil {
 			return err
 		}
-		poll = false
+		if !next.tracking {
+			trackAt = time.Time{}
+		} else if poll {
+			trackAt = s.now().Add(pollInterval)
+		}
+		next.schedule(trackAt)
+		var alarm <-chan time.Time
+		if !next.at.IsZero() {
+			alarm = time.After(next.at.Sub(s.now()))
+		}
 		select {
 		case <-ctx.Done():
-		case <-check.C:
 		case <-s.wake:
-		case <-track.C:
-			poll = true
+		case <-alarm:
 		}
 	}
 	return nil
 }
 
-func (s *Server) process(ctx context.Context, poll bool) error {
+type workerSchedule struct {
+	at       time.Time
+	tracking bool
+}
+
+func (w *workerSchedule) schedule(at time.Time) {
+	if !at.IsZero() && (w.at.IsZero() || at.Before(w.at)) {
+		w.at = at
+	}
+}
+
+func trackable(status string) bool {
+	switch status {
+	case ordered, "arriving", "shipped", "out_for_delivery", "delayed":
+		return true
+	}
+	return false
+}
+
+func (s *Server) processOrders(ctx context.Context, poll bool) (workerSchedule, error) {
+	var next workerSchedule
 	for _, a := range s.accounts {
 		var list []record
 		if err := s.db.View(func(tx *bolt.Tx) error {
@@ -56,49 +81,57 @@ func (s *Server) process(ctx context.Context, poll bool) error {
 			list, err = all(tx.Bucket(a.key))
 			return err
 		}); err != nil {
-			return err
+			return next, err
 		}
 		for _, r := range list {
 			if ctx.Err() != nil {
-				return nil
+				return next, nil
 			}
 			o := r.Order
 			switch o.Status {
 			case quoting:
 				if err := s.quote(ctx, a, &r); err != nil && !errors.Is(err, conflict) {
-					return err
+					return next, err
 				}
 			case pending:
 				if s.stale(o) {
 					if err := s.update(a, &r, expired); err != nil && !errors.Is(err, conflict) {
-						return err
+						return next, err
 					}
 				}
 			case queued:
 				if err := s.place(ctx, a, &r); err != nil {
-					return err
+					return next, err
 				}
-			case ordered, "arriving", "shipped", "out_for_delivery", "delayed":
-				if !poll || !s.live {
-					continue
-				}
-				status, err := s.status(ctx, a.pair(o), r.AmazonID)
-				if err != nil {
-					log.Printf("tracking verification unavailable for order %s", o.ID)
-					continue
-				}
-				if status == "arriving" && (o.Status == "shipped" || o.Status == "out_for_delivery") {
-					continue
-				}
-				if status != o.Status {
-					if err := s.update(a, &r, status); err != nil {
-						return err
+			default:
+				if s.live && poll && trackable(o.Status) {
+					if err := s.track(ctx, a, &r); err != nil {
+						return next, err
 					}
 				}
 			}
+			if r.Order.Status == pending {
+				next.schedule(r.Order.deadline())
+			}
+			if s.live && trackable(r.Order.Status) {
+				next.tracking = true
+			}
 		}
 	}
-	return nil
+	return next, nil
+}
+
+func (s *Server) track(ctx context.Context, a account, r *record) error {
+	o := r.Order
+	status, err := s.status(ctx, a.pair(o), r.AmazonID)
+	if err != nil {
+		log.Printf("tracking verification unavailable for order %s", o.ID)
+		return nil
+	}
+	if status == o.Status || status == "arriving" && (o.Status == "shipped" || o.Status == "out_for_delivery") {
+		return nil
+	}
+	return s.update(a, r, status)
 }
 
 func (s *Server) update(a account, r *record, status string) error {
@@ -192,8 +225,7 @@ func (s *Server) status(ctx context.Context, p amazon.Pair, id string) (string, 
 	defer cancel()
 	status, err := s.shop.Status(ctx, p, id)
 	if err == nil {
-		switch status {
-		case ordered, "arriving", "shipped", "out_for_delivery", "delayed", delivered, cancelled:
+		if trackable(status) || status == delivered || status == cancelled {
 			return status, nil
 		}
 	}

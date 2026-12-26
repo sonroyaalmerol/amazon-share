@@ -257,7 +257,7 @@ func (s *Server) save(b *bolt.Bucket, r *record, status string) error {
 	return stream.Put(binary.BigEndian.AppendUint64(nil, seq), body)
 }
 
-func (s *Server) stale(o order) bool {
+func (o order) deadline() time.Time {
 	deadline := o.Created.Add(lifetime)
 	switch o.Status {
 	case pending, queued:
@@ -267,5 +267,9 @@ func (s *Server) stale(o order) bool {
 	case quoting:
 		deadline = o.Updated.Add(lifetime)
 	}
-	return !s.now().Before(deadline)
+	return deadline
+}
+
+func (s *Server) stale(o order) bool {
+	return !s.now().Before(o.deadline())
 }

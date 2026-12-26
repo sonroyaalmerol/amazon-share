@@ -161,6 +161,11 @@ func create(t *testing.T, s *Server, key string) string {
 	return parse[order](t, request(t, s, family[0], "POST", apiOrders, key, newOrder, 201)).ID
 }
 
+func (s *Server) process(ctx context.Context, poll bool) error {
+	_, err := s.processOrders(ctx, poll)
+	return err
+}
+
 func quoted(t *testing.T, s *Server, id string) string {
 	t.Helper()
 	if err := s.process(t.Context(), false); err != nil {
@@ -1191,4 +1196,98 @@ func TestConfirmationWakesWorker(t *testing.T) {
 		t.Fatal("worker did not start checkout")
 	case <-observer.placed:
 	}
+}
+
+func runWorker(t *testing.T, s *Server) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	go func() { done <- s.Run(ctx) }()
+	t.Cleanup(func() {
+		cancel()
+		if err := <-done; err != nil {
+			t.Error(err)
+		}
+	})
+	synctest.Wait()
+}
+
+func TestWorkerExpiresEachQuoteAtItsDeadline(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s := start(t, filepath.Join(t.TempDir(), "db"), family[:1], &shop{}, false)
+		runWorker(t, s)
+		read := func(id string) order {
+			synctest.Wait()
+			return parse[order](t, request(t, s, family[0], "GET", apiOrders+"/"+id, "", "", 200))
+		}
+		<-time.After(7 * time.Second)
+		first := read(create(t, s, "first"))
+		<-time.After(11 * time.Second)
+		second := read(create(t, s, "second"))
+		if first.Status != pending || second.Status != pending {
+			t.Fatal("worker did not quote both orders")
+		}
+		<-time.After(time.Until(first.Quote.ExpiresAt) - time.Nanosecond)
+		if got := read(first.ID); got.Status != pending {
+			t.Fatalf("order expired early, got %q", got.Status)
+		}
+		<-time.After(time.Nanosecond)
+		if got := read(first.ID); got.Status != expired || !got.Updated.Equal(first.Quote.ExpiresAt) {
+			t.Fatalf("want first quote expired at its deadline, got %q at %v", got.Status, got.Updated)
+		}
+		if got := read(second.ID); got.Status != pending {
+			t.Fatalf("second order expired early, got %q", got.Status)
+		}
+		<-time.After(time.Until(second.Quote.ExpiresAt))
+		if got := read(second.ID); got.Status != expired || !got.Updated.Equal(second.Quote.ExpiresAt) {
+			t.Fatalf("want second quote expired at its deadline, got %q at %v", got.Status, got.Updated)
+		}
+	})
+}
+
+func TestWorkerTracksAfterPlacementDespiteOtherWork(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		store := &shop{status: ordered}
+		s := start(t, filepath.Join(t.TempDir(), "db"), family[:1], store, true)
+		runWorker(t, s)
+		<-time.After(3 * time.Minute)
+		id := create(t, s, "first")
+		read := func() order {
+			synctest.Wait()
+			return parse[order](t, request(t, s, family[0], "GET", apiOrders+"/"+id, "", "", 200))
+		}
+		o := read()
+		if o.Status != pending {
+			t.Fatalf("want pending, got %q", o.Status)
+		}
+		confirm(t, s, family[0], id, o.Quote.ID, 202)
+		if got := read(); got.Status != ordered {
+			t.Fatalf("want ordered, got %q", got.Status)
+		}
+		store.status = delivered
+		<-time.After(time.Minute)
+		create(t, s, "second")
+		synctest.Wait()
+		<-time.After(pollInterval - time.Minute - time.Nanosecond)
+		if got := read(); got.Status != ordered {
+			t.Fatalf("tracked too early, got %q", got.Status)
+		}
+		<-time.After(time.Nanosecond)
+		if got := read(); got.Status != delivered {
+			t.Fatalf("missed tracking deadline, got %q", got.Status)
+		}
+	})
+}
+
+func TestWorkerDoesNotScanIdleAccounts(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s := start(t, filepath.Join(t.TempDir(), "db"), family, &shop{}, true)
+		runWorker(t, s)
+		before := s.db.Stats().TxN
+		<-time.After(2 * pollInterval)
+		synctest.Wait()
+		if scans := s.db.Stats().TxN - before; scans != 0 {
+			t.Fatalf("got %d read transactions while idle", scans)
+		}
+	})
 }
