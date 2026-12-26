@@ -16,6 +16,9 @@ func shirtChat(t *testing.T) *conversation {
 		if r.URL.Path == "/v1/orders" {
 			return eventPage(`{"orders":[]}`), nil
 		}
+		if r.URL.Path == "/v1/capabilities" {
+			return eventPage(`{}`), nil
+		}
 		var request item
 		if r.URL.Path != "/v1/products/options" || json.NewDecoder(r.Body).Decode(&request) != nil {
 			t.Errorf("unexpected request to %s", r.URL.Path)
@@ -66,10 +69,10 @@ func TestPickAsksWhenSeveralFit(t *testing.T) {
 		t.Fatalf("got %q", got)
 	}
 	c.handle(t.Context(), "4", "id")
-	if c.product.Item.ASIN != "B000000004" {
-		t.Fatal("number did not select the listed choice")
+	if c.product.Item.ASIN != "B000000004" || len(c.draft.Items) != 1 || c.draft.Items[0].Quantity != 1 {
+		t.Fatal("number did not add the listed choice with the quantity already given")
 	}
-	if got = c.pick(t.Context(), 1, []string{"purple"}); !strings.Contains(got, "Wala koy makita") || len(c.draft.Items) != 0 {
+	if got = c.pick(t.Context(), 1, []string{"purple"}); !strings.Contains(got, "Wala koy makita") || len(c.draft.Items) != 1 {
 		t.Fatalf("unknown choice gave %q", got)
 	}
 }

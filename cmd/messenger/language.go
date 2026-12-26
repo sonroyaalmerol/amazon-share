@@ -28,18 +28,6 @@ var translations = func() map[string]phrase {
 	return result
 }()
 
-func (l language) text(s string) string {
-	if p, ok := translations[s]; ok {
-		switch l {
-		case tagalog:
-			return p.tl
-		case cebuano:
-			return p.ceb
-		}
-	}
-	return s
-}
-
 func (l language) format(s string, args ...any) string { return fmt.Sprintf(l.text(s), args...) }
 
 func (l language) status(s string) string {
@@ -152,13 +140,27 @@ func greeting(text string) bool {
 	return false
 }
 
-func (l language) intro() string {
-	switch l {
-	case cebuano:
-		return "Hi! Si Rem ni, ang mini dachshund nga tig-order sa Amazon 🐾"
-	case tagalog:
-		return "Hi! Si Rem ito, ang mini dachshund na taga-order sa Amazon 🐾"
-	default:
-		return "Hi! It's Rem, the mini dachshund who does the Amazon orders 🐾"
+const (
+	introduction = "Hi! It's Rem, the mini dachshund who does the Amazon orders 🐾"
+	hello        = "Hi! It's Rem 🐾"
+)
+
+// greet introduces Rem once and keeps later greetings short.
+func (c *conversation) greet(ctx context.Context, text string) string {
+	line := hello
+	if words := plainWords(text); !c.met || words == "who are you" || words == "sino ka" || words == "kinsa ka" {
+		line = introduction
 	}
+	c.met = true
+	return joinParts(c.lang.text(line), c.nudge(ctx))
+}
+
+func (l language) name() string {
+	switch l {
+	case tagalog:
+		return "Tagalog"
+	case cebuano:
+		return "Cebuano"
+	}
+	return "English"
 }

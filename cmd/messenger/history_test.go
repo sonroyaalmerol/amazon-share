@@ -14,7 +14,7 @@ func TestHistoryResets(t *testing.T) {
 	fill := func(turns int) *history {
 		h := &history{task: "hat", last: now}
 		for range turns {
-			h.record(h.next("message", "state", "options"), "options", shoppingIntent{"cart", ""})
+			h.record(h.next("message", "state", "options"), "options", shoppingIntent{Action: "cart"})
 		}
 		return h
 	}

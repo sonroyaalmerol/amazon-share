@@ -4,7 +4,7 @@ import "testing"
 
 func TestTypedAddress(t *testing.T) {
 	for text, want := range map[string]bool{
-		"Rosa": true, "sa balay ni Kim": true, "123 Main St": true, "M1M 1M1": true,
+		"Rosa": true, "sa balay ni Kim": true, "Kim Dela Cruz": true, "what about the blue one": false, "salamat": false, "katong pula na lang": false, "that one looks really nice": false, "123 Main St": true, "M1M 1M1": true,
 		"oo": false, "sige na": false, "dili": false, "dili una": false, "1": false, "123": false, "duha": false, "cancel": false, "hello": false, "https://a.co/d/x": false, "asa man?": false, "chat on": false, "more": false,
 	} {
 		if typedAddress(text) != want {

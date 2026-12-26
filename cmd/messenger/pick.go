@@ -154,11 +154,14 @@ func (c *conversation) pick(ctx context.Context, quantity int, choices []string)
 			return reply
 		}
 		found := c.product.matches(choices)
+		c.wanted = 0
 		switch len(found) {
 		case 0:
+			c.wanted = quantity
 			return c.lang.text("I don't see that one for this item.") + "\n" + c.direct(ctx, "variants", "")
 		case 1:
 		default:
+			c.wanted = quantity
 			return c.narrow(found)
 		}
 		ids := slices.Sorted(maps.Keys(c.product.Product.Variants))
@@ -170,6 +173,10 @@ func (c *conversation) pick(ctx context.Context, quantity int, choices []string)
 		}
 	}
 	if quantity == 0 {
+		if len(choices) > 0 && c.product.unavailable() == "" && len(c.product.Product.Fields) == 0 {
+			c.step = askQuantity
+			return c.product.picked()
+		}
 		return c.showProduct()
 	}
 	return c.direct(ctx, fmt.Sprintf("add %d", quantity), "")

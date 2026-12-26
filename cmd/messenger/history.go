@@ -67,6 +67,9 @@ func (h *history) record(turns []string, options string, intent shoppingIntent) 
 	h.action = "none"
 	if intent.Action != "" && len(intent.Argument) <= 512 {
 		h.action = fmt.Sprintf("%.32s %q", intent.Action, intent.Argument)
+		if intent.Say != "" {
+			h.action += fmt.Sprintf(". You said: %q", intent.Say)
+		}
 	}
 }
 
@@ -85,6 +88,6 @@ func (c *conversation) state() string {
 	if err != nil {
 		selected = nil
 	}
-	return fmt.Sprintf("State: Product selected: %t. Selected options: %s. Cart lines: %d. Address set: %t. Reviewing quote: %t. Current question: %s.",
-		c.product.Item.ASIN != "", selected, len(c.draft.Items), c.draft.Address != "", c.reviewed != nil, cmp.Or(string(c.step), "none"))
+	return fmt.Sprintf("State: Product selected: %t. Selected options: %s. Cart lines: %d. Address set: %t. Reviewing quote: %t. Current question: %s. Reply language: %s.",
+		c.product.Item.ASIN != "", selected, len(c.draft.Items), c.draft.Address != "", c.reviewed != nil, cmp.Or(string(c.step), "none"), c.lang.name())
 }

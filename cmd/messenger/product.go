@@ -72,7 +72,7 @@ func (s productSelection) check(quantity int) string {
 		return problem
 	}
 	if quantity < 1 || quantity > 10 {
-		return s.lang.text("Please choose a number from 1 to 10.")
+		return s.lang.text("I can only get 1 to 10 of these. Pick a number in there.")
 	}
 	if allowed := s.Product.Quantities; len(allowed) != 0 && !slices.Contains(allowed, quantity) {
 		return s.lang.format("Please choose one of these amounts: %s.", numberList(allowed))
@@ -161,6 +161,19 @@ func (s productSelection) summary() string {
 		lines = append(lines, s.lang.text("Want another color, size or style? Reply CHOICES."))
 	}
 	return strings.Join(lines, "\n")
+}
+
+// picked confirms a chosen color or size without showing the whole product again.
+func (s productSelection) picked() string {
+	text := s.lang.format("Selected: %s", choiceLabel(s.Item.Variant))
+	if s.Product.Price != "" {
+		text += "\n" + s.lang.format("It's %s.", s.Product.Price)
+	}
+	text += "\n\n" + s.lang.text("How many do you want?")
+	if n := s.Product.Quantities; len(n) > 0 && len(n) < 10 {
+		text += "\n" + s.lang.format("You can order: %s.", numberList(n))
+	}
+	return text
 }
 
 func (s *productSelection) productPage(values []string, page, command string, variants map[string]map[string]string) string {

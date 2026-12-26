@@ -69,7 +69,7 @@ func orderNotifications(chats map[string]*conversation, send func(context.Contex
 			return nil
 		}
 		review := chat.status(ctx, event.Order.ID)
-		if review == chat.lang.text(unavailable) {
+		if chat.lang.says(review, unavailable) {
 			return errors.New("quote unavailable")
 		}
 		if err := send(ctx, sender, review); err != nil {

@@ -65,6 +65,9 @@ func script(t *testing.T, steps ...exchange) func(string, ...string) {
 		case "stale":
 			return &http.Response{StatusCode: 409, Body: io.NopCloser(strings.NewReader("private"))}, nil
 		}
+		if s.path == "/orders" && s.body != "" {
+			key = ""
+		}
 		return eventPage(s.result), nil
 	}))
 	t.Cleanup(func() {
@@ -113,22 +116,20 @@ func TestShoppingConversation(t *testing.T) {
 	send("what", "reply with a number")
 	send("2", "2 × Hat", "Same address as last time?\nPat 1 Main", "check the total")
 	send("https://amazon.ca/dp/B012345679", "Shirt", "full price before you buy")
-	send("Yes please!", "1. 2 × Hat", "2. 1 × Shirt")
+	send("Yes please!", "Got it, 1 × Shirt", "Same address")
 	send("hmm", "YES or NO")
 	send("not yet", "saved")
 	send("cart", "REMOVE 1")
 	send("yes", "didn't get an answer", "won't be charged")
 	send("OK", "check the total", "message you")
 	send("yes", "still waiting")
-	send("BUY "+code("ABCDEFGHjk"), "show you the order first")
-	send("oo", "2 × Hat · $10.00 · sold by Shop", "Tax: $1.25", "Coupon: -$0.50", "TOTAL: $31.25", "ending in 1234", "1. Package 1: Friday (free)", "BUY "+code("ABCDEFGHjk"))
+	send("BUY "+code("ABCDEFGHjk"), "show you the order first", "2 × Hat · $10.00 · sold by Shop", "Tax: $1.25", "Coupon: -$0.50", "TOTAL: $31.25", "ending in 1234", "1. Package 1: Friday (free)", "BUY "+code("ABCDEFGHjk"))
 	send("yes", "reply BUY "+code("ABCDEFGHjk"))
 	send("buy", "reply BUY "+code("ABCDEFGHjk"))
 	send("9", "STATUS")
 	send("delivery 1 3", "isn't on the list")
 	send("1", "new total")
-	send("buy "+code("ABCDEFGHjk"), "show you the order first")
-	send("yes", "BUY "+code("IJKLMNOPqr"))
+	send("buy "+code("ABCDEFGHjk"), "show you the order first", "BUY "+code("IJKLMNOPqr"))
 	send("buy "+code("ABCDEFGHjk"), "doesn't match", "nothing was bought")
 	send("confirm", "doesn't match")
 	send("Buy "+code("IJKLMNOPqr")+".", "placing your order")
@@ -143,7 +144,7 @@ func TestChoosingFromLists(t *testing.T) {
 		exchange{"/products/options", `{"asin":"B012345679","variant":{"color_name":"Orange"}}`, `{"asin":"B012345679","title":"Mouse","ready":true,` + variants + `}`},
 		exchange{"/orders", "", `{"orders":[{"id":"one","address":"Pat 1 Main","status":"delivered","quote":{}},{"id":"two","address":"Lee 2 Main","status":"shipped","quote":{"items":[{"title":"Hat"},{"title":"Sock"}]}}]}`},
 		exchange{"/orders", "", `{"orders":[{"id":"one","address":"Pat 1 Main","status":"delivered","quote":{}},{"id":"two","address":"Lee 2 Main","status":"shipped","quote":{"items":[{"title":"Hat"},{"title":"Sock"}]}}]}`},
-		exchange{"/orders", "", `{"orders":[{"id":"one","address":"Pat 1 Main","status":"delivered","quote":{}},{"id":"two","address":"Lee 2 Main","status":"shipped","quote":{"items":[{"title":"Hat"},{"title":"Sock"}]}}]}`},
+		exchange{"/capabilities", "", preview}, exchange{"/orders", `{"items":[{"asin":"B012345679","quantity":1,"variant":{"color_name":"Orange"}}],"address":"Lee 2 Main"}`, quotingJSON},
 		exchange{"/orders", "", `{"orders":[{"id":"one","address":"Pat 1 Main","status":"delivered","quote":{}},{"id":"two","address":"Lee 2 Main","status":"shipped","quote":{"items":[{"title":"Hat"},{"title":"Sock"}]}}]}`},
 		exchange{"/orders/two", "", `{"id":"two","status":"delivered"}`},
 	)
@@ -153,9 +154,7 @@ func TestChoosingFromLists(t *testing.T) {
 	send("one", "1 × Mouse (Orange)", "Same address as last time?\nPat 1 Main")
 	send("no", "1. Pat 1 Main\n2. Lee 2 Main")
 	send("oo", "find the saved address")
-	send("2", "Send to: Lee 2 Main")
-	send("address", "Where should I send it")
-	send("sa balay ni Kim", "Send to: sa balay ni Kim", "full saved address")
+	send("2", "check the total", "message you")
 	send("orders", "2. Hat and 1 more: on its way")
 	send("2", "delivered")
 }
@@ -168,27 +167,39 @@ func TestUnclearAddressKeepsCart(t *testing.T) {
 		exchange{"/orders", "", `{"orders":[]}`},
 		caps, exchange{"/orders", `{"items":[{"asin":"B012345678","quantity":2}],"address":"Rosa"}`, quotingJSON},
 		exchange{"/orders/abc", "", failed},
+		caps, exchange{"/orders", `{"items":[{"asin":"B012345678","quantity":2}],"address":"Rosa 123 Main"}`, quotingJSON},
 	)
 	send("asin B012345678", "How many")
 	send("2", "name or street is fine")
-	send("Rosa", "Send to: Rosa")
-	send("yes", "check the total")
+	send("Rosa", "check the total")
 	send("status", `find "Rosa"`, "postal code")
-	send("Rosa 123 Main", "2 × Hat", "Send to: Rosa 123 Main")
+	send("Rosa 123 Main", "check the total")
 }
 
 func TestSeveralAddressesAreListed(t *testing.T) {
 	failed := order{ID: "abc", Status: "failed", Problem: "address", Matches: []string{"Rosa 1 Main M1K 5J3", "Kim 1 Main M1K 5J3"}, selection: selection{Address: "1 main", Items: []line{{item{ASIN: "B012345678"}, 2}}}}
 	for input, want := range map[string]string{"2": "Kim 1 Main M1K 5J3", "rosa": "Rosa 1 Main M1K 5J3", "Lee": "Lee"} {
-		c := conversation{token: "member", active: "abc"}
+		sent := ""
+		client := newCatalogClient(catalogTransport(func(r *http.Request) (*http.Response, error) {
+			if r.Method == "GET" {
+				return eventPage(preview), nil
+			}
+			var body selection
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				t.Fatal(err)
+			}
+			sent = body.Address
+			return eventPage(quotingJSON), nil
+		}))
+		c := conversation{token: "member", sender: "123", active: "abc", client: client, db: trackingDB(t, ":memory:")}
 		if !c.retryAddress(failed) {
 			t.Fatal("cart not kept")
 		}
 		if got := failed.addressProblem(c.lang); !strings.Contains(got, "1. Rosa 1 Main M1K 5J3\n2. Kim 1 Main M1K 5J3") {
 			t.Fatal(got)
 		}
-		if got := c.handle(t.Context(), input, "id"); c.draft.Address != want {
-			t.Errorf("%q chose %q: %s", input, c.draft.Address, got)
+		if got := c.handle(t.Context(), input, "id"); sent != want {
+			t.Errorf("%q chose %q: %s", input, sent, got)
 		}
 	}
 }
@@ -199,11 +210,12 @@ func TestLastUsedAddress(t *testing.T) {
 		exchange{"/products/options", `{"asin":"B012345678"}`, `{"asin":"B012345678","title":"Hat","ready":true}`},
 		exchange{"/orders", "", orders},
 		exchange{"/orders", "", orders},
+		exchange{"/capabilities", "", preview}, exchange{"/orders", `{"items":[{"asin":"B012345678","quantity":1}],"address":"Pat 1 Main"}`, quotingJSON},
 	)
 	send("asin B012345678", "How many")
 	send("1", "Same address as last time?\nLee 2 Main", "Nothing gets bought yet")
 	send("no", "1. Kim 3 Main\n2. Lee 2 Main\n3. Pat 1 Main")
-	send("3", "Send to: Pat 1 Main", "check the total")
+	send("3", "check the total")
 }
 
 func TestEditAndCancelPreview(t *testing.T) {
@@ -223,8 +235,7 @@ func TestEditAndCancelPreview(t *testing.T) {
 	send("edit", "2 × Hat", "Pat 1 Main", "REMOVE 1")
 	send("remove 1", "B012345679")
 	send("qty 1 3", "3 ×")
-	send("address Pat   2 Main", "Pat 2 Main")
-	send("yes", "check the total")
+	send("address Pat   2 Main", "check the total")
 	send("status", "practice run")
 	send("no", "Nothing was bought")
 	send("cart", "empty")
@@ -238,6 +249,7 @@ func TestUnsafeConfirmation(t *testing.T) {
 	lost.result = "lost"
 	send := script(t,
 		exchange{"/orders/abc", "", pendingQuote("abcdefghij", -time.Minute)},
+		exchange{"/orders/abc", "", pendingQuote("abcdefghij", -time.Minute)},
 		pending, caps, exchange{"/capabilities", "", preview},
 		pending, caps, caps, confirm,
 		pending, caps, caps, lost,
@@ -250,18 +262,41 @@ func TestUnsafeConfirmation(t *testing.T) {
 	send("status", "BUY")
 	send(buy, "can't buy right now")
 	send("yes", "BUY")
-	send("confirm abcdefgh", "has changed")
-	send("yes", "BUY")
+	send("confirm abcdefgh", "has changed", "BUY")
 	send(buy, "not sure", "don't order it again")
-	send(buy, "show you the order first")
-	send("yes", "Don't order it again")
+	send(buy, "show you the order first", "Don't order it again")
 }
 
 func TestSwitchingOrdersRequiresAnotherReview(t *testing.T) {
-	send := script(t, exchange{"/orders/abc", "", pendingQuote("abcdefghij", time.Minute)}, exchange{"/capabilities", "", liveCaps}, exchange{"/orders/old", "", `{"id":"old","status":"delivered"}`})
+	send := script(t, exchange{"/orders/abc", "", pendingQuote("abcdefghij", time.Minute)}, exchange{"/capabilities", "", liveCaps}, exchange{"/orders/old", "", `{"id":"old","status":"delivered"}`},
+		exchange{"/orders/abc", "", pendingQuote("abcdefghij", time.Minute)}, exchange{"/capabilities", "", liveCaps})
 	send("status abc", "BUY "+code("abcdefghij"))
-	send("status old", "delivered", "waiting for your answer")
-	send("buy "+code("abcdefghij"), "show you the order first")
-	send("cancel", "show you the order first")
-	send("delivery 1 2", "show you the order first")
+	send("status old", "delivered", "waiting on you")
+	send("buy "+code("abcdefghij"), "show you the order first", "BUY "+code("abcdefghij"))
+}
+
+func TestAnswersAreNotAskedAgain(t *testing.T) {
+	const variants = `"variants":{"B012345678":{"color":"Black","size":"S"},"B012345679":{"color":"Red","size":"M"},"B012345670":{"color":"Red","size":"L"}}`
+	caps := exchange{"/capabilities", "", preview}
+	send := script(t,
+		exchange{"/products/options", `{"asin":"B012345678"}`, `{"asin":"B012345678","title":"Hat","ready":true,` + variants + `}`},
+		exchange{"/products/options", `{"asin":"B012345679","variant":{"color":"Red","size":"M"}}`, `{"asin":"B012345679","title":"Hat","ready":true,` + variants + `}`},
+		exchange{"/orders", "", `{"orders":[]}`},
+		caps, exchange{"/orders", `{"items":[{"asin":"B012345679","quantity":2,"variant":{"color":"Red","size":"M"}}],"address":"Pat 1 Main"}`, quotingJSON},
+		exchange{"/products/options", `{"asin":"B012345671"}`, `{"asin":"B012345671","title":"Sock","ready":true}`},
+		exchange{"/orders/abc", "", quotingJSON},
+		exchange{"/orders/abc", "", pendingQuote("abcdefghij", time.Minute)}, caps,
+		exchange{"/products/options", `{"asin":"B012345671"}`, `{"asin":"B012345671","title":"Sock","ready":true}`},
+		exchange{"/orders/abc", "", pendingQuote("abcdefghij", time.Minute)}, caps,
+		exchange{"/orders/abc/selection", `{"quote":"abcdefghij","items":[{"asin":"B012345678","quantity":2},{"asin":"B012345679","quantity":1},{"asin":"B012345671","quantity":3}],"address":"Pat 1 Main"}`, quotingJSON},
+	)
+	send("asin B012345678", "How many")
+	send("2 red", "Which one")
+	send("3", "Got it, 2 × Hat (Red, M).\n\nWhere should I send it?")
+	send("Pat 1 Main", "check the total")
+	send("asin B012345671", "How many")
+	send("3", "still getting the total")
+	send("status", "TOTAL")
+	send("asin B012345671", "How many")
+	send("3", "Got it, 3 × Sock", "check the total")
 }

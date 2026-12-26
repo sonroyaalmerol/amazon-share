@@ -87,7 +87,7 @@ func (c *conversation) status(ctx context.Context, id string) string {
 	c.active = id
 	if o.Status == "quoting" {
 		c.clearDraft()
-		c.step = askResume
+		c.step = waitPrice
 		return c.lang.text("I'm still waiting for Amazon's price.") + " " + c.follow(ctx, id)
 	}
 	q := o.Quote
@@ -214,8 +214,7 @@ func (c *conversation) action(ctx context.Context, cmd, arg string) string {
 		if c.active == "" {
 			return c.lang.text("There's no order ready for that. Reply ORDERS to see your orders.")
 		}
-		c.step = askResume
-		return c.lang.text("Let me show you the order first. Reply YES to see it.")
+		return c.lang.text("Let me show you the order first.") + "\n\n" + c.status(ctx, "")
 	}
 	body := map[string]any{"quote": q.ID}
 	switch cmd {
@@ -246,17 +245,9 @@ func (c *conversation) action(ctx context.Context, cmd, arg string) string {
 	case "edit":
 		o, err := c.load(ctx, c.active)
 		if err != nil || o.Status != "pending" || o.Quote == nil || o.Quote.ID != q.ID {
-			c.reviewed = nil
-			c.step = askResume
-			return c.lang.text("Your order has changed. Reply YES to see it.")
+			return c.changed(ctx)
 		}
-		c.draft = o.selection
-		c.titles = map[string]string{}
-		for _, i := range o.Quote.Items {
-			c.titles[i.ASIN] = i.Title
-		}
-		c.editing = q.ID
-		c.reviewed = nil
+		c.edit(o)
 		return c.cart(ctx, true)
 	}
 	c.reviewed = nil
@@ -268,7 +259,7 @@ func (c *conversation) action(ctx context.Context, cmd, arg string) string {
 		return c.lang.text("Buying is turned off right now, so nothing was bought.")
 	}
 	if err == httpError(409) {
-		return c.lang.text("Your order has changed. Reply YES to see it.")
+		return c.changed(ctx)
 	}
 	if err != nil || result.ID != id || result.Status == "" {
 		return c.lang.text("I'm not sure that went through. Reply YES to check. Please don't order it again yet.")
@@ -286,5 +277,11 @@ func (c *conversation) action(ctx context.Context, cmd, arg string) string {
 		}
 		return c.lang.text("Thank you! I'm placing your order now.") + " " + c.follow(ctx, id)
 	}
+	c.step = waitPrice
 	return c.lang.text("Okay, I'll check the new total with Amazon.") + " " + c.follow(ctx, id)
+}
+
+func (c *conversation) changed(ctx context.Context) string {
+	c.editing, c.step = "", ""
+	return c.lang.text("Your order has changed. Here's where it is now.") + "\n\n" + c.status(ctx, "")
 }

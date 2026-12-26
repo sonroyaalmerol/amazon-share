@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"regexp"
 	"strconv"
 	"strings"
@@ -17,11 +18,12 @@ const (
 	askReview   step = "review"
 	askOrder    step = "order"
 	askResume   step = "resume"
+	waitPrice   step = "none, waiting for Amazon's total"
 )
 
 const (
-	hintNumber = "Please reply with a number, like 1."
-	hintYes    = "Please reply YES or NO."
+	hintNumber = "Sorry, which one? Just reply with a number, like 1."
+	hintYes    = "Was that a YES or NO?"
 )
 
 var stepHints = map[step]string{
@@ -49,6 +51,36 @@ var (
 		"usa": 1, "duha": 2, "tulo": 3, "upat": 4,
 	}
 )
+
+// nudge repeats only the open question, without the whole cart or product. It
+// is empty when Rem is the one who has to come back with something.
+func (c *conversation) nudge(ctx context.Context) string {
+	c.nudged = c.step
+	switch c.step {
+	case askQuantity:
+		return c.lang.text("How many do you want?")
+	case askChoice:
+		return c.lang.text("Which one do you want?") + " " + c.lang.text("Just send me the number.")
+	case askAddress:
+		return c.lang.text("Where should I send it? Just the name or street is fine, I'll find the saved address on Amazon.")
+	case askSame:
+		return c.lang.format("Same address as last time?\n%s", c.draft.Address)
+	case askPrice:
+		return c.lang.text("Want me to check the total with tax and delivery? Nothing gets bought yet.\nOr send another link if there's more to add.")
+	case askOrder:
+		return c.lang.text(stepHints[c.step])
+	case askReview:
+		if c.reviewed != nil {
+			return c.howToBuy() + "\n" + c.lang.text("To change the items, reply EDIT. To stop, reply CANCEL.")
+		}
+		return c.lang.text(stepHints[c.step])
+	case askResume:
+		return c.status(ctx, "")
+	case waitPrice:
+		return ""
+	}
+	return c.guide(ctx)
+}
 
 func plainWords(text string) string {
 	return strings.Trim(strings.ToLower(strings.Join(strings.Fields(text), " ")), " .,!?🐾")
@@ -103,10 +135,29 @@ func asksChoices(words string) bool {
 	return false
 }
 
+// chatter means a reply that is clearly not an address.
+func chatter(words string) bool {
+	switch words {
+	case "thanks", "thank you", "ty", "salamat", "wait", "hold on", "teka", "kadiyot", "nice", "cool", "haha", "lol", "nevermind", "never mind", "stop", "i don't know", "idk", "ambot", "ewan":
+		return true
+	}
+	if words == "" || strings.ContainsAny(words, "0123456789") {
+		return false
+	}
+	list := strings.Fields(words)
+	switch list[0] {
+	case "sa", "kay", "kang", "para", "to", "at", "for":
+		return len(list) > 7
+	case "what", "how", "can", "could", "i", "do", "does", "is", "why", "when", "actually", "change", "make", "let", "wait", "unsa", "unsay", "pila", "ngano", "ano", "paano", "bakit", "ilan", "magkano", "pwede", "puwede", "katong", "kanang", "yung", "gusto", "ganahan":
+		return true
+	}
+	return len(list) > 4
+}
+
 func typedAddress(text string) bool {
 	plain := plainWords(text)
 	short := casualWords(plain)
-	if len(plain) < 3 || strings.Contains(text, "?") || strings.Contains(text, "/") || greeting(text) ||
+	if len(plain) < 3 || strings.Contains(text, "?") || strings.Contains(text, "/") || greeting(text) || chatter(plain) || chatter(short) ||
 		saysYes(short) || saysNo(short) || saysLater(short) || numberWords[short] > 0 {
 		return false
 	}
@@ -190,7 +241,7 @@ func (c *conversation) answer(text string) (command, reply string) {
 			c.step = ""
 			return "", c.lang.text("Okay, nothing was bought. Your cart is saved. Reply CART when you're ready.")
 		}
-	case askResume:
+	case askResume, waitPrice:
 		switch {
 		case saysYes(words):
 			return "status", ""

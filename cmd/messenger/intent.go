@@ -6,11 +6,28 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 )
 
 type shoppingIntent struct {
 	Action   string `json:"action"`
 	Argument string `json:"argument"`
+	Say      string `json:"say"`
+}
+
+// outcomes are results only the app may report.
+var outcomes = regexp.MustCompile(`(?i)\b(?:bought|purchased|ordered|paid|charged|confirmed|cancell?ed|shipped|delivered|refunded|na-?order|na-?deliver|na-?cancel|nabili|binili|napalit|gipalit|nabayaran|nabayran)\b`)
+
+// remark returns the model's own words when they are short and free of facts,
+// or nothing. Anything a member could act on must come from the app.
+func remark(say string) string {
+	say = strings.Join(strings.Fields(say), " ")
+	if utf8.RuneCountInString(say) > 200 || strings.ContainsAny(say, "$/@") || strings.Contains(strings.ToLower(say), "www.") ||
+		strings.ContainsFunc(say, func(r rune) bool { return unicode.IsDigit(r) || unicode.IsControl(r) }) || outcomes.MatchString(say) {
+		return ""
+	}
+	return say
 }
 
 const (
@@ -26,6 +43,7 @@ var (
 		"product":   nil,
 		"cart":      nil,
 		"guide":     nil,
+		"chat":      nil,
 		"status":    nil,
 		"variant":   regexp.MustCompile("^" + listNumber + "$"),
 		"recall":    regexp.MustCompile(`^[^\pC]{0,200}$`),
