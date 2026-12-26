@@ -183,6 +183,7 @@ func listen(ctx context.Context, client *whatsmeow.Client, cfg config, report fu
 		}
 		return nil
 	}
+	agent := newShoppingAgent(os.Getenv("OLLAMA_API_KEY"), os.Getenv("OPENCODE_GO_API_KEY"))
 	chats := map[string]*conversation{}
 	notify := orderNotifications(chats, send)
 	updates := time.NewTicker(10 * time.Second)
@@ -208,7 +209,7 @@ func listen(ctx context.Context, client *whatsmeow.Client, cfg config, report fu
 			index = (index + 1) % len(recent)
 			chat := chats[req.to.User]
 			if chat == nil {
-				chat = &conversation{client: catalogClient, db: tracking, sender: req.to.User, token: req.token}
+				chat = &conversation{agent: agent, client: catalogClient, db: tracking, sender: req.to.User, token: req.token}
 				chats[req.to.User] = chat
 			}
 			answer := chat.handle(ctx, req.text, req.id)

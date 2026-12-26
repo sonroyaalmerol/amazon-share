@@ -63,6 +63,9 @@ type capabilities struct {
 	Currency string
 }
 type conversation struct {
+	agent         *shoppingAgent
+	chatUntil     time.Time
+	chatSession   string
 	client        *http.Client
 	db            *sql.DB
 	sender, token string
@@ -98,6 +101,34 @@ var orderID = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,128}$`)
 
 func (c *conversation) handle(ctx context.Context, text, messageID string) string {
 	text = strings.TrimSpace(text)
+	if c.token != "" {
+		if strings.EqualFold(text, "help") && c.agent != nil {
+			return help + "\nOptional shopping chat · ask QUESTION or chat on for 15 minutes. Ollama Cloud or OpenCode Go receives free-form questions and cart counts. Keep personal details out of questions."
+		}
+		if time.Now().Before(c.chatUntil) && conversational(text) {
+			return c.chat(ctx, text)
+		}
+	}
+	reply := c.direct(ctx, text, messageID)
+	if reply != "" || c.token == "" {
+		return reply
+	}
+	return c.chat(ctx, text)
+}
+
+func conversational(text string) bool {
+	cmd, arg, _ := strings.Cut(strings.ToLower(text), " ")
+	if arg == "" || cmd == "delivery" && arg == "default" {
+		return false
+	}
+	switch cmd {
+	case "add", "remove", "buy", "variant", "variants", "options", "qty", "orders", "addresses", "delivery", "cart", "product":
+		return strings.ContainsAny(arg, "abcdefghijklmnopqrstuvwxyz")
+	}
+	return false
+}
+
+func (c *conversation) direct(ctx context.Context, text, messageID string) string {
 	cmd, arg, _ := strings.Cut(text, " ")
 	cmd = strings.ToLower(cmd)
 	arg = strings.TrimSpace(arg)

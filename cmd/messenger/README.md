@@ -62,6 +62,14 @@ Local carts and review codes reset when the client restarts or reloads a session
 
 Messenger checks for updates every ten seconds while connected. The API checks active shipments roughly every 15 minutes. Messenger saves subscriptions and cursors in `tracking.db` for each sender and token. A restart during delivery can repeat a notice. Rotating a token resets automatic subscriptions for that sender. Order history remains available through the replacement token for the same card.
 
+## Optional shopping chat
+
+Set `OLLAMA_API_KEY` or `OPENCODE_GO_API_KEY` in the Messenger process environment. Both providers use `deepseek-v4.1-flash`. The bot tries Ollama Cloud first and uses OpenCode Go on provider errors. After an Ollama rate limit it uses OpenCode Go for five minutes before retrying Ollama. Direct commands work without either key.
+
+Send `ask what's in my cart?` for one question or `chat on` for 15 minutes of free-form shopping requests. For example, send a product link, then "add two of those", then "show me my cart". Send `chat off` to stop. During chat, messages the bot treats as free-form questions go to the configured providers. Keep personal details out of questions. The bot sends the current request, cart line count and whether a product, address or quote is present. It does not attach chat history, cart contents, order records or account identifiers. OpenCode Go also receives a random session ID.
+
+The model may select one validated `amazon_share` action per request. The bot renders responses locally and ignores free-form model output. The model can look up items, select options, adjust the local cart and retrieve shopping information for the sender. It can suggest a delivery command. Address entry, customization consent, checkout, delivery changes, cancellation and purchase confirmation require direct commands. No tool can run shell commands, browse arbitrary URLs or switch members.
+
 ## Verification
 
 This directory is a separate Go module to isolate the unofficial client's dependencies. Run `go test -race -cover ./...` and `go vet ./...` here separately from the root checks. The HTTP dependency replacement follows mautrix-meta's go.mod.
