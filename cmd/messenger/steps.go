@@ -13,6 +13,7 @@ const (
 	askChoice   step = "choice"
 	askAddress  step = "address"
 	askPrice    step = "price"
+	askSame     step = "same address as last time"
 	askReview   step = "review"
 	askOrder    step = "order"
 	askResume   step = "resume"
@@ -28,6 +29,7 @@ var stepHints = map[step]string{
 	askChoice:   hintNumber,
 	askOrder:    hintNumber,
 	askPrice:    hintYes,
+	askSame:     hintYes,
 	askResume:   hintYes,
 	askAddress:  "Who is it for, or what street? I'll find the saved address on Amazon.",
 	askReview:   "Reply STATUS to see your order again, or CANCEL to stop.",
@@ -169,6 +171,16 @@ func (c *conversation) answer(text string) (command, reply string) {
 			return "address " + strconv.Itoa(n), ""
 		case saysYes(words) && len(c.addresses) == 1:
 			return "address 1", ""
+		}
+	case askSame:
+		switch {
+		case saysYes(words) || words == "same" || words == "mao ra gihapon" || words == "ganun pa rin":
+			return "checkout", ""
+		case saysNo(words):
+			return "addresses", ""
+		case saysLater(words):
+			c.step = ""
+			return "", c.lang.text("Okay, nothing was bought. Your cart is saved. Reply CART when you're ready.")
 		}
 	case askPrice:
 		switch {

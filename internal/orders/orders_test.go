@@ -98,7 +98,7 @@ func (s *shop) Quote(ctx context.Context, p amazon.Pair, lines []amazon.Line, ch
 		return amazon.Quote{}, ctx.Err()
 	}
 	if s.noAddress {
-		return amazon.Quote{}, fmt.Errorf("%w: secret", amazon.ErrAddressUnmatched)
+		return amazon.Quote{}, &amazon.AddressError{Matches: []string{"Pat 1 Main", "Lee 1 Main"}, Saved: 5}
 	}
 	if s.quoteErr {
 		return amazon.Quote{}, errors.New("secret")
@@ -718,7 +718,7 @@ func TestUnmatchedAddressIsReported(t *testing.T) {
 		t.Fatal(err)
 	}
 	o := parse[order](t, request(t, s, family[0], "GET", apiOrders+"/"+id, "", "", 200))
-	if o.Status != failed || o.Problem != "address" {
+	if o.Status != failed || o.Problem != "address" || !slices.Equal(o.Matches, []string{"Pat 1 Main", "Lee 1 Main"}) {
 		t.Fatalf("got status %q problem %q", o.Status, o.Problem)
 	}
 }

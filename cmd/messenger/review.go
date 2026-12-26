@@ -61,7 +61,7 @@ func (c *conversation) status(ctx context.Context, id string) string {
 	}
 	c.last = id
 	if c.retryAddress(o) {
-		return c.lang.format(addressUnclear, o.Address)
+		return o.addressProblem(c.lang)
 	}
 	header := o.name(c.lang) + ": " + c.lang.status(o.Status)
 	if o.Status != "pending" && o.Status != "quoting" {

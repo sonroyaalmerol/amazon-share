@@ -478,27 +478,37 @@
         check(choice.checkVisibility() && text(choice.closest('label')).toLowerCase() === brand+' ending in '+digits)
         return choice
     }
-    // Finds the single saved address that a loose description such as "Alex 32 main" fits.
+    // Finds the saved addresses that a loose description such as "Alex 32 main" fits.
     const addressHint = label => {
         const filler = new Set(['SA','KANG','KAY','NI','NG','NA','ANG','SI','TO','AT','THE','MY','PLEASE','PO','LANG','RA','ADDRESS','BALAY','BAHAY','HOUSE','HOME','PLACE','LOLA','LOLO','UNIT','APT'])
         const plain = value => value.normalize('NFD').replace(/\p{M}/gu,'').toUpperCase()
+            .replace(/\b([A-Z]\d[A-Z])[\s-]*(\d[A-Z]\d)\b/g,'$1$2')
         const split = value => plain(value).split(/[^\p{L}\p{N}]+/u).filter(Boolean)
         const wanted = split(label).filter(word => !filler.has(word) && !/^\p{L}$/u.test(word))
+        const oneTypo = (a, b) => {
+            if (Math.min(a.length, b.length) < 6 || Math.abs(a.length - b.length) > 1) return false
+            let start = 0
+            while (start < a.length && a[start] === b[start]) start++
+            const rest = (word, skip) => word.slice(start + skip)
+            return rest(a, 1) === rest(b, 1) || rest(a, 1) === rest(b, 0) || rest(a, 0) === rest(b, 1)
+        }
         const fits = (saved, loose) => {
             const words = split(saved)
             const joined = words.join('')
             return wanted.length > 0 && wanted.every(word => words.includes(word) ||
                 /\d/.test(word) && /\p{L}/u.test(word) && word.length > 4 && joined.includes(word) ||
-                loose && !/\d/.test(word) && words.some(other => other.length > 1 && !/\d/.test(other) && (other.startsWith(word) || word.startsWith(other))))
+                loose && !/\d/.test(word) && (word.length > 4 && joined.includes(word) ||
+                    words.some(other => other.length > 1 && !/\d/.test(other) &&
+                        (other.startsWith(word) || word.startsWith(other) || oneTypo(word, other)))))
         }
-        return addresses => {
-            const same = addresses.filter(saved => plain(normalizeAddress(saved)) === plain(normalizeAddress(label)))
+        return entries => {
+            const same = entries.filter(saved => plain(normalizeAddress(saved.label)) === plain(normalizeAddress(label)))
             if (same.length) return same
-            const strict = addresses.filter(saved => fits(saved, false))
-            return strict.length ? strict : addresses.filter(saved => fits(saved, true))
+            const strict = entries.filter(saved => fits(saved.text, false))
+            return strict.length ? strict : entries.filter(saved => fits(saved.text, true))
         }
     }
-    if (step === 'addressFind' && !canadianCheckout) return pair.address
+    if (step === 'addressFind' && !canadianCheckout) return JSON.stringify({address: pair.address})
     if (canadianCheckout && step.startsWith(addressStep)) {
         if (step === addressStep || step === addressVerify) {
             if (!one('destination')) {
@@ -522,7 +532,7 @@
         }
         const choices = [...document.querySelectorAll('#shipping-address-selection-panel input[name=destinationSubmissionUrl]')]
         const choiceAddress = r => {
-            const fields = r.closest('label').querySelector('.destination-data-alignment')?.children
+            const fields = r.closest('label')?.querySelector('.destination-data-alignment')?.children
             if (!fields || fields.length < 2) return ''
             return normalizeAddress(fields[0].textContent.trim()+' '+fields[1].textContent.trim())
         }
@@ -535,14 +545,26 @@
             if (window.addressList?.list !== list) window.addressList = {list, at: now}
             const remaining = window.addressList.at + 1500 - now
             if (remaining > 0) return wakeAfter(remaining)
-            const found = addressHint(pair.address)(saved)
-            check(found.length === 1)
-            return found[0]
+            const entries = choices.map((choice, index) => {
+                const walker = document.createTreeWalker(choice.closest('label').querySelector('.destination-data-alignment'), NodeFilter.SHOW_TEXT)
+                const parts = []
+                while (walker.nextNode()) parts.push(walker.currentNode.data)
+                return {label: saved[index], text: parts.join(' ')}
+            })
+            // Amazon can hold the same address twice. Identical entries count as one.
+            const found = new Map()
+            for (const {label} of addressHint(pair.address)(entries)) {
+                if (!found.has(label.toUpperCase())) found.set(label.toUpperCase(), label)
+            }
+            const matches = [...found.values()]
+            return JSON.stringify({address: matches.length === 1 ? matches[0] : '', matches, saved: saved.length})
         }
-        const matches = choices.filter(r => choiceAddress(r).toUpperCase() === normalizeAddress(pair.address).toUpperCase())
-        check(matches.length <= 1)
+        const wanted = normalizeAddress(pair.address)
+        const exact = choices.filter(r => choiceAddress(r) === wanted)
+        const matches = exact.length ? exact : choices.filter(r => choiceAddress(r).toUpperCase() === wanted.toUpperCase())
+        check(new Set(matches.map(choiceAddress)).size <= 1)
         if (!matches.length) return ''
-        const choice = matches[0]
+        const choice = matches.find(r => r.checked) ?? matches[0]
         if (!choice.checkVisibility()) return ''
         if (step === 'addressChoose') return choice.checked ? 'ok' : click(choice)
         if (step === 'addressApply') {

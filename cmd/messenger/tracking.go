@@ -159,7 +159,7 @@ func (e orderEvent) notification(lang language) (string, bool) {
 		return lang.format("%s: I'm not sure this order went through. Please ask the person who runs this Amazon account to check, and don't order it again yet.", name), false
 	case "failed":
 		if o.Problem == "address" {
-			return lang.format(addressUnclear, o.Address), true
+			return o.addressProblem(lang), true
 		}
 		return lang.format("%s: Sorry, this didn't go through. Please ask the person who runs this Amazon account before trying again.", name), true
 	case "expired":

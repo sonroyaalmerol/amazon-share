@@ -111,11 +111,11 @@ func TestShoppingConversation(t *testing.T) {
 	send("asin B012345678", "Hat\nIt's $9.99", "How many")
 	send("11", "1 to 10")
 	send("what", "reply with a number")
-	send("2", "2 × Hat", "Send to: Pat 1 Main", "check the total")
+	send("2", "2 × Hat", "Same address as last time?\nPat 1 Main", "check the total")
 	send("https://amazon.ca/dp/B012345679", "Shirt", "full price before you buy")
 	send("Yes please!", "1. 2 × Hat", "2. 1 × Shirt")
 	send("hmm", "YES or NO")
-	send("no", "saved")
+	send("not yet", "saved")
 	send("cart", "REMOVE 1")
 	send("yes", "didn't get an answer", "won't be charged")
 	send("OK", "check the total", "message you")
@@ -144,12 +144,14 @@ func TestChoosingFromLists(t *testing.T) {
 		exchange{"/orders", "", `{"orders":[{"id":"one","address":"Pat 1 Main","status":"delivered","quote":{}},{"id":"two","address":"Lee 2 Main","status":"shipped","quote":{"items":[{"title":"Hat"},{"title":"Sock"}]}}]}`},
 		exchange{"/orders", "", `{"orders":[{"id":"one","address":"Pat 1 Main","status":"delivered","quote":{}},{"id":"two","address":"Lee 2 Main","status":"shipped","quote":{"items":[{"title":"Hat"},{"title":"Sock"}]}}]}`},
 		exchange{"/orders", "", `{"orders":[{"id":"one","address":"Pat 1 Main","status":"delivered","quote":{}},{"id":"two","address":"Lee 2 Main","status":"shipped","quote":{"items":[{"title":"Hat"},{"title":"Sock"}]}}]}`},
+		exchange{"/orders", "", `{"orders":[{"id":"one","address":"Pat 1 Main","status":"delivered","quote":{}},{"id":"two","address":"Lee 2 Main","status":"shipped","quote":{"items":[{"title":"Hat"},{"title":"Sock"}]}}]}`},
 		exchange{"/orders/two", "", `{"id":"two","status":"delivered"}`},
 	)
 	send("asin B012345678", "Selected: Black", "CHOICES")
 	send("colors", "1. Black\n2. Orange", "send me the number")
 	send("two", "Selected: Orange")
-	send("one", "1 × Mouse (Orange)", "1. Pat 1 Main\n2. Lee 2 Main")
+	send("one", "1 × Mouse (Orange)", "Same address as last time?\nPat 1 Main")
+	send("no", "1. Pat 1 Main\n2. Lee 2 Main")
 	send("oo", "find the saved address")
 	send("2", "Send to: Lee 2 Main")
 	send("address", "Where should I send it")
@@ -171,8 +173,37 @@ func TestUnclearAddressKeepsCart(t *testing.T) {
 	send("2", "name or street is fine")
 	send("Rosa", "Send to: Rosa")
 	send("yes", "check the total")
-	send("status", `mean by "Rosa"`, "postal code")
+	send("status", `find "Rosa"`, "postal code")
 	send("Rosa 123 Main", "2 × Hat", "Send to: Rosa 123 Main")
+}
+
+func TestSeveralAddressesAreListed(t *testing.T) {
+	failed := order{ID: "abc", Status: "failed", Problem: "address", Matches: []string{"Rosa 1 Main M1K 5J3", "Kim 1 Main M1K 5J3"}, selection: selection{Address: "1 main", Items: []line{{item{ASIN: "B012345678"}, 2}}}}
+	for input, want := range map[string]string{"2": "Kim 1 Main M1K 5J3", "rosa": "Rosa 1 Main M1K 5J3", "Lee": "Lee"} {
+		c := conversation{token: "member", active: "abc"}
+		if !c.retryAddress(failed) {
+			t.Fatal("cart not kept")
+		}
+		if got := failed.addressProblem(c.lang); !strings.Contains(got, "1. Rosa 1 Main M1K 5J3\n2. Kim 1 Main M1K 5J3") {
+			t.Fatal(got)
+		}
+		if got := c.handle(t.Context(), input, "id"); c.draft.Address != want {
+			t.Errorf("%q chose %q: %s", input, c.draft.Address, got)
+		}
+	}
+}
+
+func TestLastUsedAddress(t *testing.T) {
+	const orders = `{"orders":[{"id":"four","address":"Rosa","status":"failed"},{"id":"three","address":"Kim 3 Main","status":"expired","quote":{}},{"id":"two","address":"Lee 2 Main","status":"shipped","quote":{}},{"id":"one","address":"Pat 1 Main","status":"delivered","quote":{}}]}`
+	send := script(t,
+		exchange{"/products/options", `{"asin":"B012345678"}`, `{"asin":"B012345678","title":"Hat","ready":true}`},
+		exchange{"/orders", "", orders},
+		exchange{"/orders", "", orders},
+	)
+	send("asin B012345678", "How many")
+	send("1", "Same address as last time?\nLee 2 Main", "Nothing gets bought yet")
+	send("no", "1. Kim 3 Main\n2. Lee 2 Main\n3. Pat 1 Main")
+	send("3", "Send to: Pat 1 Main", "check the total")
 }
 
 func TestEditAndCancelPreview(t *testing.T) {

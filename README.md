@@ -1,6 +1,6 @@
 # Amazon Share
 
-Amazon Share lets a household use one Amazon.ca account through a private HTTP API. A bot can look up products, request quotes for up to ten items, select delivery, confirm purchases and track shipments. The owner signs in through Hexium. The API keeps the browser session, payment credentials and Amazon order numbers private. It never lists the address book, but a quote shows the full saved address that matches a member's request.
+Amazon Share lets a household use one Amazon.ca account through a private HTTP API. A bot can look up products, request quotes for up to ten items, select delivery, confirm purchases and track shipments. The owner signs in through Hexium. The API keeps the browser session, payment credentials and Amazon order numbers private. It never lists the whole address book. A quote shows the full saved address that matches a member's request, and if several fit, the member sees up to eight of them to choose from.
 
 **Live purchasing is off by default. Quotes and previews still change the real cart.** The browser adapter uses the retail website. Its selectors are provisional and tested with local pages. Amazon may change checkout, require interaction or reject automation. Check the terms for your account before enabling it. Use a dedicated operating system account on a trusted host. Anyone able to control the browser profile can access the shared account directly.
 
@@ -184,7 +184,7 @@ Product prices precede customization. Price ranges retain their display text and
 
 Send `items`, `address` and optionally `delivery` to `POST /v1/orders`. Use a stable `Idempotency-Key` of 1 to 128 ASCII letters, digits or `._:-` per intended purchase. Retry a lost response with the original key, items and address. After an edit, replaying the original request returns the current order.
 
-An order takes 1 to 10 distinct ASINs. Each line combines the product request with `quantity` from 1 to 10. `address` can be the full saved label or any words from it, such as a recipient name or house number and street. The quote selects the one saved address that contains them all and replaces `address` with its full label. When none or several fit, the order becomes `failed` with `problem` set to `address`. Purchases always require the full label from the quote. The service never adds an address. Orders include `id`, `status`, `created_at`, `updated_at`, the current request and, when available, `quote` and `tracking`.
+An order takes 1 to 10 distinct ASINs. Each line combines the product request with `quantity` from 1 to 10. `address` can be the full saved label or any words from it, such as a recipient name or house number and street. The quote selects the one saved address that contains them all and replaces `address` with its full label. When none or several fit, the order becomes `failed` with `problem` set to `address`. If several fit, `address_matches` lists up to eight full labels. Send one of them in a new order. Purchases always require the full label from the quote. The service never adds an address. Orders include `id`, `status`, `created_at`, `updated_at`, the current request and, when available, `quote` and `tracking`.
 
 To replace the items or address while pending, send the entire selection to `POST /v1/orders/{id}/selection` with the current quote ID.
 

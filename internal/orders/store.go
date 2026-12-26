@@ -81,6 +81,7 @@ type order struct {
 	Quote    *quote          `json:"quote,omitempty"`
 	Status   string          `json:"status"`
 	Problem  string          `json:"problem,omitempty"`
+	Matches  []string        `json:"address_matches,omitempty"`
 	Created  time.Time       `json:"created_at"`
 	Updated  time.Time       `json:"updated_at"`
 }
@@ -95,18 +96,19 @@ type event struct {
 }
 
 const (
-	quoting         = "quoting"
-	pending         = "pending"
-	queued          = "queued"
-	placing         = "placing"
-	review          = "review"
-	failed          = "failed"
-	expired         = "expired"
-	ordered         = "ordered"
-	cancelled       = "cancelled"
-	delivered       = "delivered"
-	lifetime        = 15 * time.Minute
-	maxAddressBytes = 512
+	quoting           = "quoting"
+	pending           = "pending"
+	queued            = "queued"
+	placing           = "placing"
+	review            = "review"
+	failed            = "failed"
+	expired           = "expired"
+	ordered           = "ordered"
+	cancelled         = "cancelled"
+	delivered         = "delivered"
+	lifetime          = 15 * time.Minute
+	maxAddressBytes   = 512
+	maxAddressMatches = 8
 )
 
 var (

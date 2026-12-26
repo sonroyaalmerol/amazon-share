@@ -68,15 +68,17 @@ type limits struct {
 }
 
 const (
-	closeWait      = 10 * time.Second
-	shutdownWait   = 5 * time.Second
-	killWait       = 5 * time.Second
-	cleanupTimeout = 5 * time.Second
-	tabOpenTimeout = 10 * time.Second
-	launchTimeout  = 30 * time.Second
-	stepTimeout    = 15 * time.Second
-	quoteSettle    = time.Second
-	cardChange     = 2 * time.Second
+	closeWait       = 10 * time.Second
+	shutdownWait    = 5 * time.Second
+	killWait        = 5 * time.Second
+	cleanupTimeout  = 5 * time.Second
+	tabOpenTimeout  = 10 * time.Second
+	launchTimeout   = 30 * time.Second
+	stepTimeout     = 15 * time.Second
+	clearRereads    = 4
+	clearRereadWait = time.Second
+	quoteSettle     = time.Second
+	cardChange      = 2 * time.Second
 )
 
 func valueOr(set, production time.Duration) time.Duration {
@@ -687,6 +689,23 @@ func (s *session) clearCart(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	// Amazon hides a deleted row before it saves the change, so a quick reload can still show it.
+	for range clearRereads {
+		if len(leftoverASINs(before, after, s.owned)) == 0 {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(clearRereadWait):
+		}
+		if err := s.page.Navigate(s.browser.origin + cartPath); err != nil {
+			return err
+		}
+		if after, err = s.cartSnapshot(ctx); err != nil {
+			return err
+		}
+	}
 	return verifyCleared(before, after, s.owned)
 }
 
@@ -1101,6 +1120,39 @@ func (s *session) addItem(item Item) error {
 	return err
 }
 
+// AddressError reports a requested address that fits no saved address, or several.
+type AddressError struct {
+	Matches []string
+	Saved   int
+}
+
+// Error leaves out the addresses because errors are logged.
+func (e *AddressError) Error() string {
+	return fmt.Sprintf("%v: %d of %d fit", ErrAddressUnmatched, len(e.Matches), e.Saved)
+}
+
+func (e *AddressError) Unwrap() error { return ErrAddressUnmatched }
+
+func (s *session) resolveAddress() error {
+	value, err := s.step("addressFind")
+	if err != nil {
+		return err
+	}
+	var found struct {
+		Address string
+		Matches []string
+		Saved   int
+	}
+	if err := json.Unmarshal([]byte(value), &found); err != nil {
+		return fmt.Errorf("%w: saved address list", errVerification)
+	}
+	if found.Address == "" {
+		return &AddressError{Matches: found.Matches, Saved: found.Saved}
+	}
+	s.pair.Address = found.Address
+	return nil
+}
+
 func (s *session) review() (string, error) {
 	for _, step := range []string{"checkout", addressStep, cardStep} {
 		action, err := s.step(step)
@@ -1110,14 +1162,9 @@ func (s *session) review() (string, error) {
 		if action == editAction {
 			find := step == addressStep && s.findAddress
 			if find {
-				found, err := s.step("addressFind")
-				if errors.Is(err, errVerification) {
-					return "", fmt.Errorf("%w: %w", ErrAddressUnmatched, err)
-				}
-				if err != nil {
+				if err := s.resolveAddress(); err != nil {
 					return "", err
 				}
-				s.pair.Address = found
 			}
 			for _, suffix := range []string{"Choose", "Apply", "Verify"} {
 				result, err := s.step(step + suffix)

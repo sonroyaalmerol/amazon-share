@@ -171,6 +171,10 @@ func (s *Server) quote(ctx context.Context, a account, r *record) error {
 		log.Printf("quote failed for order %s: %v", r.Order.ID, err)
 		if errors.Is(err, amazon.ErrAddressUnmatched) {
 			r.Order.Problem = "address"
+			var unmatched *amazon.AddressError
+			if errors.As(err, &unmatched) {
+				r.Order.Matches = unmatched.Matches[:min(maxAddressMatches, len(unmatched.Matches))]
+			}
 		}
 		return s.update(a, r, failed)
 	}

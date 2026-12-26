@@ -54,6 +54,7 @@ type quote struct {
 type order struct {
 	ID, Status string
 	Problem    string
+	Matches    []string  `json:"address_matches"`
 	Created    time.Time `json:"created_at"`
 	selection
 	Quote    *quote
@@ -81,6 +82,9 @@ type conversation struct {
 	images        map[string]string
 	photos        []photo
 	addresses     []string
+	matches       []string
+	lastAddress   string
+	assumed       bool
 	active        string
 	last          string
 	editing       string
@@ -270,6 +274,17 @@ func (c *conversation) change(ctx context.Context, cmd, arg string) string {
 			c.step = askAddress
 			return c.lang.text("That's too long. Just the name or street is fine.")
 		}
+		var fits []string
+		for _, address := range c.matches {
+			if containsWords(address, label) {
+				fits = append(fits, address)
+			}
+		}
+		if len(fits) == 1 {
+			label = fits[0]
+		}
+		c.matches = nil
+		c.assumed = false
 		c.draft.Address = label
 	case "add", "buy":
 		if arg == "" {
@@ -351,10 +366,17 @@ func (c *conversation) cart(ctx context.Context, manage bool) string {
 			c.step = askAddress
 			return b.String() + "\n\n" + c.lang.text(unavailable)
 		}
-		if len(c.addresses) != 1 {
+		if c.lastAddress == "" {
 			return b.String() + "\n\n" + c.askAddress("")
 		}
-		c.draft.Address = c.addresses[0]
+		c.draft.Address = c.lastAddress
+		c.assumed = true
+	}
+	if c.assumed {
+		c.step = askSame
+		b.WriteString("\n\n" + c.lang.format("Same address as last time?\n%s", c.draft.Address))
+		b.WriteString("\n\n" + c.lang.text("Reply YES and I'll check the total with tax and delivery. Nothing gets bought yet. Reply NO to send it somewhere else."))
+		return b.String()
 	}
 	c.step = askPrice
 	b.WriteString("\n\n" + c.lang.format("Send to: %s", c.draft.Address))
@@ -402,15 +424,29 @@ func (c *conversation) loadOrders(ctx context.Context) ([]order, error) {
 	return list.Orders, err
 }
 
+func (o order) bought() bool {
+	switch o.Status {
+	case "ordered", "arriving", "shipped", "out_for_delivery", "delayed", "delivered", "partially_delivered":
+		return true
+	}
+	return false
+}
+
 func (c *conversation) loadAddresses(ctx context.Context) error {
 	orders, err := c.loadOrders(ctx)
 	if err != nil {
 		return err
 	}
 	c.addresses = nil
+	c.lastAddress = ""
+	bought := false
 	for _, o := range orders {
 		if o.Address != "" && o.Quote != nil && !slices.Contains(c.addresses, o.Address) {
 			c.addresses = append(c.addresses, o.Address)
+		}
+		// Orders come newest first. An address that was bought to beats one only quoted.
+		if o.Address != "" && o.Quote != nil && (c.lastAddress == "" || !bought && o.bought()) {
+			c.lastAddress, bought = o.Address, o.bought()
 		}
 	}
 	return nil
@@ -538,7 +574,17 @@ func (c *conversation) follow(ctx context.Context, id string) string {
 	return c.lang.text("I'll message you here when there's news.")
 }
 
-const addressUnclear = "I'm not sure which saved address you mean by \"%s\". Tell me a bit more, like the name and street number, or the postal code."
+// addressProblem asks for the address again and lists the saved ones that fit.
+func (o order) addressProblem(lang language) string {
+	if len(o.Matches) == 0 {
+		return lang.format("I couldn't find \"%s\" in the saved addresses. Try just the name, the street or the postal code. If it's a new address, the person who runs this Amazon account needs to add it first.", o.Address)
+	}
+	lines := []string{lang.format("More than one saved address fits \"%s\". Which one?", o.Address)}
+	for i, address := range o.Matches {
+		lines = append(lines, fmt.Sprintf("%d. %s", i+1, address))
+	}
+	return strings.Join(append(lines, "", lang.text("Just send me the number.")), "\n")
+}
 
 // retryAddress puts a failed order back in the cart so only the address is asked again.
 func (c *conversation) retryAddress(o order) bool {
@@ -549,11 +595,16 @@ func (c *conversation) retryAddress(o order) bool {
 	c.active = ""
 	c.clearDraft()
 	c.draft.Items = o.Items
+	if len(o.Matches) > 0 {
+		c.addresses = o.Matches
+		c.matches = o.Matches
+	}
 	c.step = askAddress
 	return true
 }
 
 func (c *conversation) clearDraft() {
+	c.assumed = false
 	c.draft = selection{}
 	c.key = ""
 	c.editing = ""
