@@ -96,6 +96,7 @@ type Product struct {
 	ShipsFrom      string                       `json:"ships_from,omitempty"`
 	Delivery       string                       `json:"delivery,omitempty"`
 	Returns        string                       `json:"returns,omitempty"`
+	Quantities     []int                        `json:"quantities,omitempty"`
 	Variants       map[string]map[string]string `json:"variants,omitempty"`
 	Customizable   bool                         `json:"customizable"`
 	Fields         []Field                      `json:"fields,omitempty"`
@@ -148,7 +149,7 @@ func (s session) configure(item Item, add bool) (Product, error) {
 		return product, errors.New("product document unavailable")
 	}
 	defer p.Release(doc)
-	result, err := p.Evaluate(rod.Eval(productScript, s.browser.origin, item, add).This(doc).ByPromise())
+	result, err := p.Evaluate(rod.Eval(productScript, s.browser.origin, item, add, MaxQuantity).This(doc).ByPromise())
 	if err != nil {
 		return product, errConfigureVerification
 	}

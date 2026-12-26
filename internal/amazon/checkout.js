@@ -607,7 +607,7 @@
         const found = []
         for (const input of scope.querySelectorAll(radioInput)) {
             const row = radioRow(input)
-            if (hiddenDeliveryText(rawText(row))) {
+            if (input.closest(disabledControl) || hiddenDeliveryText(rawText(row))) {
                 check(!input.checked)
                 continue
             }

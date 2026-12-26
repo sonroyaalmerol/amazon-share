@@ -58,6 +58,7 @@ func TestProductVariants(t *testing.T) {
 func TestProductDetails(t *testing.T) {
 	const page = `<!doctype html>
 <input id="ASIN" value="B000ABC123"><button id="add-to-cart-button">Add</button>
+<select id="quantity"><option>1</option><option disabled>2</option><option>3</option><option>11</option></select>
 <a id="bylineInfo">Visit the Hat Store</a>
 <div id="wayfinding-breadcrumbs_feature_div"><a>Clothing</a> &gt; <a>Hats</a></div>
 <img id="landingImage" data-old-hires="https://m.media-amazon.com/images/I/hat.jpg?ref=private">
@@ -83,15 +84,17 @@ func TestProductDetails(t *testing.T) {
 		switch r.URL.Path {
 		case "/offer":
 			io.WriteString(w, offer)
+		case "/disabled":
+			io.WriteString(w, `<script>document.querySelector('#add-to-cart-button').disabled=true</script>`)
 		case "/range":
 			io.WriteString(w, `<span id="priceblock_ourprice">$8.99 - $9.99</span>`)
 		}
 	}))
-	for _, path := range []string{"/offer", "/range", "/missing"} {
+	for _, path := range []string{"/offer", "/range", "/missing", "/disabled"} {
 		p := b.client.MustPage(b.origin + path)
 		got, err := (session{browser: b, page: p}).configure(Item{ASIN: "B000ABC123"}, false)
 		p.MustClose()
-		if err != nil || !got.Ready || got.Byline != "Visit the Hat Store" || !slices.Equal(got.Categories, []string{"Clothing", "Hats"}) ||
+		if err != nil || got.Ready != (path != "/disabled") || !slices.Equal(got.Quantities, []int{1, 3}) || got.Byline != "Visit the Hat Store" || !slices.Equal(got.Categories, []string{"Clothing", "Hats"}) ||
 			!slices.Equal(got.Images, []string{"https://m.media-amazon.com/images/I/hat.jpg"}) || got.Rating != 4.5 || got.RatingCount != 1234 ||
 			!slices.Equal(got.Features, []string{"Washable"}) || got.Description != "A blue hat" || got.Specifications["Fabric"] != "Cotton" ||
 			got.Specifications["Weight"] != "100 g" || got.Availability != "In stock" || got.Seller != "Hat Co" || got.ShipsFrom != "Amazon" ||

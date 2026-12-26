@@ -1,4 +1,4 @@
-async (origin, item, add) => {
+async (origin, item, add, maxQuantity) => {
     const check = ok => { if (!ok) throw Error('unverified selection') }
     const list = (root, selector) => [...root.querySelectorAll(selector)]
     const visible = el => el?.checkVisibility({visibilityProperty:true}) && el.getClientRects().length
@@ -42,7 +42,10 @@ async (origin, item, add) => {
     const customize = document.querySelector('#gestalt-popover-button-announce')
     const product = {asin:item.asin,title:document.querySelector('#productTitle')?.innerText.trim()||'',
         customizable:!!visible(customize),ready:false}
+    const enabled = el => !el.closest(':disabled,[aria-disabled="true"]')
     if (!add) {
+        product.quantities = list(document,'select#quantity option').filter(enabled)
+            .map(option=>Number(option.value)).filter(n=>Number.isInteger(n) && n>=1 && n<=maxQuantity)
         const content = el => el?.textContent.trim().replace(/\s+/g,' ') || ''
         const read = selector => content(document.querySelector(selector))
         const labels = selector => list(document,selector).filter(visible).map(content).filter(Boolean)
@@ -148,7 +151,8 @@ async (origin, item, add) => {
     const answers=item.customization||{}
     if (!product.customizable) {
         check(!Object.keys(answers).length && !item.accept_customization_terms)
-        product.ready=!!visible(document.querySelector('#add-to-cart-button'))
+        const button=document.querySelector('#add-to-cart-button')
+        product.ready=!!visible(button) && enabled(button)
         if (!product.ready) product.unsupported='no standard add-to-cart control'
         return JSON.stringify(product)
     }
@@ -178,7 +182,7 @@ async (origin, item, add) => {
         const f={label,required:!el.querySelector('.gc-component-label-optional')}
         const match=(choices,read)=>{
             const found=choices.filter(x=>read(x)===requested)
-            check(found.length===1 && !found[0].disabled && found[0].getAttribute('aria-disabled')!=='true')
+            check(found.length===1 && enabled(found[0]))
             return found[0]
         }
         let read
@@ -196,13 +200,14 @@ async (origin, item, add) => {
             }
             const choices=radios(el)
             check(choices.length>0)
-            f.values=choices.map(radioText)
+            f.values=choices.filter(enabled).map(radioText)
             read=()=>{const r=el.querySelector('[role=radio][aria-checked=true]');return r ? radioText(r) : ''}
-            if (requested && requested!==read()) match(choices,radioText).click()
+            const target=requested && match(choices,radioText)
+            if (target && requested!==read()) target.click()
         } else if (el.classList.contains('gc-TextInputComponent')) {
             f.type='text'
             const input=el.querySelector('input[type=text],input:not([type]),textarea')
-            check(input && !input.disabled)
+            check(input && enabled(input) && !input.readOnly)
             f.max_length=Number(text(el).match(/\/(\d+) characters/i)?.[1]||Math.max(0,input.maxLength))
             read=()=>input.value
             if (requested) {
@@ -218,13 +223,15 @@ async (origin, item, add) => {
             const button=el.querySelector('button[aria-haspopup]')
             const optionName=x=>font?text(x):x.getAttribute('aria-label')
             read=()=>font?text(button):button.getAttribute('aria-label').split('::').at(-1).trim()
+            check(button && enabled(button))
             button.scrollIntoView({block:'center'})
             if (button.getAttribute('aria-expanded')!=='true') button.click()
             const pane=await wait(()=>doc.getElementById(button.getAttribute('aria-controls')))
             const choices=list(pane,font?'[role=option]':'[role=radio]')
             check(choices.length>0)
-            f.values=choices.map(optionName)
-            if(requested && requested!==read()) match(choices,optionName).click()
+            f.values=choices.filter(enabled).map(optionName)
+            const target=requested && match(choices,optionName)
+            if (target && requested!==read()) target.click()
             else button.click()
         }
         await new Promise(resolve=>doc.defaultView.requestAnimationFrame(()=>resolve()))
@@ -239,7 +246,7 @@ async (origin, item, add) => {
     const button=doc.querySelector('[data-testid=gc-add-to-cart-button]')
     product.ready=!product.unsupported && product.fields.length>0 &&
         product.fields.every(f=>f.selected ? answers[f.label]===f.selected : !f.required) &&
-        !!visible(button) && !button.disabled && !doc.querySelector('[aria-invalid=true],input[type=file]') &&
+        !!visible(button) && enabled(button) && !doc.querySelector('[aria-invalid=true],input[type=file]') &&
         !list(doc,'input,textarea,select').some(x=>visible(x)&&!x.closest(typeSelector))
     if (add && product.ready) {
         check(asin()===item.asin)
