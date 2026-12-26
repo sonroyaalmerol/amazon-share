@@ -1,0 +1,17 @@
+**
+!go.mod
+!go.sum
+!cmd/amazon-share/*.go
+!cmd/messenger/go.mod
+!cmd/messenger/go.sum
+!cmd/messenger/*.go
+!internal/amazon/*.go
+!internal/amazon/*.js
+!internal/orders/*.go
+!examples/hat.json
+!examples/order.json
+!examples/shirts.json
+!cmd/login/*.go
+!cmd/login/*.html
+!cmd/login/*.css
+!cmd/login/*.js

@@ -4,3 +4,4 @@
 *.db
 *.test
 coverage.out
+/cmd/messenger/messenger

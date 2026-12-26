@@ -1,0 +1,62 @@
+x-runtime: &runtime
+  image: amazon-share:local
+  user: "${APP_UID:-1000}:${APP_GID:-1000}"
+  network_mode: host
+  init: true
+  cap_drop: [ALL]
+
+x-browser: &browser
+  <<: *runtime
+  hostname: amazon-share
+  cap_add: [SYS_CHROOT]
+  security_opt:
+    - no-new-privileges:true
+    - seccomp=./docker/hexium-seccomp.json
+  shm_size: 1gb
+
+services:
+  api:
+    <<: *browser
+    build: .
+    restart: unless-stopped
+    stop_grace_period: 2m
+    volumes:
+      - &config
+        type: bind
+        source: ./config.json
+        target: /app/config.json
+        read_only: true
+        bind:
+          create_host_path: false
+      - &state
+        type: bind
+        source: ./state
+        target: /app/state
+        bind:
+          create_host_path: false
+
+  messenger:
+    <<: *runtime
+    profiles: [messenger]
+    entrypoint: ["messenger"]
+    command: ["/private"]
+    volumes:
+      - &private
+        type: bind
+        source: ${MESSENGER_DIR:-${HOME}/.local/share/amazon-share-messenger}
+        target: /private
+        bind:
+          create_host_path: false
+
+  login:
+    <<: *browser
+    image: amazon-share-login:local
+    build:
+      context: .
+      target: login
+    profiles: [login]
+    stop_grace_period: 45s
+    volumes:
+      - *config
+      - *state
+      - *private

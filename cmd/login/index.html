@@ -1,0 +1,358 @@
+<!doctype html>
+<html lang="en">
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <link rel="icon" href="data:," />
+  <title>Account access · Amazon Share</title>
+  <style>
+    * {
+      box-sizing: border-box;
+    }
+    :root {
+      color-scheme: light dark;
+      --bg: #f4f6f6;
+      --paper: white;
+      --text: #132935;
+      --soft: #526572;
+      --rule: #d6dfe2;
+      --action: #006854;
+      --hover: #004e40;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: #10181d;
+        --paper: #182429;
+        --text: #f1f6f7;
+        --soft: #b2c4cb;
+        --rule: #35464d;
+        --action: #007762;
+        --hover: #00816b;
+      }
+    }
+    body {
+      background: var(--bg);
+      color: var(--text);
+      font: 16px/1.5 system-ui;
+      margin: 0;
+    }
+    main {
+      max-width: 650px;
+      margin: 12vh auto 0;
+      padding: 20px;
+    }
+    header,
+    article,
+    nav {
+      display: flex;
+      align-items: center;
+      gap: 14px;
+    }
+    header {
+      font-size: 15px;
+      font-weight: 650;
+    }
+    svg {
+      width: 28px;
+      color: var(--action);
+    }
+    h1 {
+      font-size: clamp(30px, 6vw, 42px);
+      letter-spacing: -0.04em;
+      margin: 36px 0 6px;
+    }
+    p,
+    small {
+      color: var(--soft);
+      margin: 0;
+    }
+    section {
+      background: var(--paper);
+      border: 1px solid var(--rule);
+      border-radius: 16px;
+      margin: 28px 0 18px;
+    }
+    article {
+      padding: 24px;
+      flex-wrap: wrap;
+    }
+    article + article {
+      border-top: 1px solid var(--rule);
+    }
+    strong,
+    small {
+      display: block;
+    }
+    article div {
+      flex: 1;
+      min-width: 125px;
+    }
+    button {
+      font: 600 15px system-ui;
+      background: var(--action);
+      color: white;
+      border: 1px solid transparent;
+      border-radius: 9px;
+      padding: 12px 19px;
+      cursor: pointer;
+    }
+    button:hover {
+      background: var(--hover);
+    }
+    button:active {
+      transform: translateY(1px);
+    }
+    button:focus-visible {
+      outline: 3px solid #408ffa;
+      outline-offset: 3px;
+    }
+    button:disabled {
+      opacity: 0.55;
+      cursor: wait;
+    }
+    #close,
+    #keyboard,
+    #zoom {
+      background: var(--paper);
+      color: var(--text);
+      border-color: var(--rule);
+    }
+    #close:hover,
+    #keyboard:hover {
+      background: var(--bg);
+    }
+    #remote {
+      height: 100dvh;
+      display: flex;
+      flex-direction: column;
+    }
+    [hidden] {
+      display: none !important;
+    }
+    nav {
+      padding: 10px 14px;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    nav strong {
+      margin-right: auto;
+    }
+    #screen {
+      flex: 1;
+      min-height: 0;
+      background: #10181d;
+    }
+    #message {
+      margin-top: 14px;
+      color: var(--text);
+    }
+    #remote p {
+      padding: 6px 14px;
+      font-size: 14px;
+    }
+    #keyboard,
+    #zoom {
+      display: none;
+    }
+    #keys {
+      position: fixed;
+      width: 1px;
+      height: 1px;
+      opacity: 0;
+      bottom: 0;
+    }
+    @media (pointer: coarse) {
+      #keyboard,
+      #zoom {
+        display: block;
+      }
+    }
+    @media (max-width: 500px) {
+      main {
+        margin-top: 4vh;
+      }
+      article {
+        padding: 17px;
+      }
+      nav {
+        gap: 5px;
+        padding: 8px;
+      }
+      nav button {
+        padding: 10px 8px;
+        font-size: 13px;
+      }
+      nav strong {
+        font-size: 14px;
+      }
+    }
+  </style>
+  <main>
+    <header>
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+        <rect x="4" y="10" width="16" height="12" rx="3" />
+        <path d="M7 10V7a5 5 0 0 1 10 0v3M12 14v4" /></svg
+      >Amazon Share
+    </header>
+    <h1>Account access</h1>
+    <p>Sign in on the server and complete any verification prompts.</p>
+    <section>
+      <article>
+        <div><strong>Amazon.ca</strong><small id="amazon">Checking…</small></div>
+        <button disabled data-site="amazon" aria-label="Sign in to Amazon">Sign in</button>
+      </article>
+      <article>
+        <div><strong>Facebook</strong><small id="facebook">Checking…</small></div>
+        <button disabled data-site="facebook" aria-label="Sign in to Facebook">Sign in</button>
+      </article>
+    </section>
+    <small
+      >Stop the API before signing in to Amazon. Each browser closes after five minutes of
+      inactivity.</small
+    >
+    <p id="message" role="status"></p>
+  </main>
+  <div id="remote" hidden>
+    <nav>
+      <strong id="site"></strong><button id="zoom">Zoom in</button><button id="keyboard">Keyboard</button
+      ><button id="close">Close</button><button id="finish">Finish sign-in</button>
+    </nav>
+    <p id="hint" role="status"></p>
+    <div id="screen"></div>
+    <input id="keys" type="password" autocomplete="off" aria-label="Remote keyboard" tabindex="-1" />
+  </div>
+  <script type="module">
+    const $ = (s) => document.querySelector(s),
+      token = location.hash.slice(1)
+    history.replaceState(null, '', '/')
+    const buttons = document.querySelectorAll('button'),
+      screen = $('#screen'),
+      message = $('#message'),
+      hint = $('#hint')
+    let id = '',
+      rfb,
+      busy = false,
+      last = 0
+    function lock(value) {
+      busy = value
+      buttons.forEach((b) => (b.disabled = value))
+    }
+    async function api(action) {
+      const res = await fetch('/' + action, {
+        method: 'POST',
+        headers: { Authorization: 'Bearer ' + token, 'X-Visit': id },
+      })
+      const text = await res.text()
+      if (!res.ok) throw Error(text)
+      return text
+    }
+    async function refresh() {
+      try {
+        const status = JSON.parse(await api('status'))
+        for (const site of ['amazon', 'facebook']) $('#' + site).textContent = status[site]
+        if (!busy) lock(false)
+      } catch (e) {
+        message.textContent = e.message
+        $('#amazon').textContent = $('#facebook').textContent = 'Unavailable'
+        buttons.forEach((b) => (b.disabled = true))
+      }
+    }
+    function home(text) {
+      id = ''
+      rfb = null
+      screen.replaceChildren()
+      $('#remote').hidden = true
+      $('main').hidden = false
+      message.textContent = text
+      lock(false)
+      refresh()
+    }
+    for (const button of document.querySelectorAll('[data-site]'))
+      button.onclick = async () => {
+        lock(true)
+        message.textContent = 'Opening the server browser…'
+        try {
+          const { default: RFB } = await import('/core/rfb.js')
+          id = await api(button.dataset.site)
+          $('#site').textContent = button.parentElement.querySelector('strong').textContent
+          $('main').hidden = true
+          $('#remote').hidden = false
+          hint.textContent = 'Connecting…'
+          rfb = new RFB(screen, 'ws://' + location.host + '/screen?id=' + id)
+          rfb.scaleViewport = true
+          $('#zoom').textContent = 'Zoom in'
+          $('#zoom').onclick = () => {
+            const zoom = rfb.scaleViewport
+            rfb.scaleViewport = !zoom
+            rfb.clipViewport = zoom
+            rfb.dragViewport = zoom
+            $('#zoom').textContent = zoom ? 'Fit screen' : 'Zoom in'
+            hint.textContent = zoom
+              ? 'Drag to move around the screen. Tap to click.'
+              : 'Complete sign-in and select Finish sign-in.'
+          }
+          screen.querySelector('canvas')?.setAttribute('aria-label', 'Remote sign-in browser')
+          rfb.addEventListener('connect', () => {
+            hint.textContent =
+              'Complete sign-in here, then select Finish sign-in. Inactive sessions close after five minutes.'
+            lock(false)
+          })
+          const connection = rfb
+          rfb.addEventListener('disconnect', () => {
+            if (connection !== rfb) return
+            rfb = null
+            if (id && !ending) home('The remote browser disconnected. Open it again to continue.')
+          })
+        } catch (e) {
+          if (id) await api('close').catch(() => {})
+          home(e.message)
+        }
+      }
+    let ending = false
+    for (const action of ['finish', 'close'])
+      $('#' + action).onclick = async () => {
+        ending = true
+        lock(true)
+        hint.textContent = action === 'finish' ? 'Checking your session…' : 'Closing…'
+        try {
+          await api(action)
+          home(action === 'close' ? 'Browser closed.' : 'Session saved.')
+        } catch (e) {
+          hint.textContent = e.message
+          lock(false)
+          if (!rfb) home(e.message)
+        } finally {
+          ending = false
+        }
+      }
+    for (const event of ['pointerdown', 'keydown', 'wheel', 'input'])
+      window.addEventListener(
+        event,
+        () => {
+          if (id && Date.now() - last > 10000) {
+            last = Date.now()
+            api('active').catch((e) => (hint.textContent = e.message))
+          }
+        },
+        true,
+      )
+    const keys = $('#keys')
+    $('#keyboard').onclick = () => keys.focus()
+    keys.oninput = () => {
+      for (const c of keys.value) {
+        const n = c.codePointAt(0)
+        rfb?.sendKey(n < 256 ? n : n + 0x1000000)
+      }
+      keys.value = ''
+    }
+    keys.onkeydown = (e) => {
+      if (e.key === 'Backspace' || e.key === 'Enter') {
+        e.preventDefault()
+        rfb?.sendKey(e.key === 'Enter' ? 0xff0d : 0xff08)
+      }
+    }
+    refresh()
+    setInterval(() => {
+      if (!id && !busy) refresh()
+    }, 10000)
+  </script>
+</html>

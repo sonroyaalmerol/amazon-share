@@ -156,6 +156,9 @@ func Open(cfg Config, headed bool) (*Browser, error) {
 		Set("hexium-fingerprint", "off").
 		NoSandbox(false).Delete("disable-site-isolation-trials").Delete("disable-features").
 		Delete("use-mock-keychain").Set("window-size", "1440,1000")
+	if headed {
+		l.Set("window-position", "0,0")
+	}
 	if cfg.disableComponentUpdate {
 		l.Set("disable-component-update")
 	}

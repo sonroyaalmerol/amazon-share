@@ -3,6 +3,7 @@ module github.com/sonroyaalmerol/amazon-share
 go 1.27.0
 
 require (
+	github.com/coder/websocket v1.8.16
 	github.com/go-rod/rod v0.116.2
 	go.etcd.io/bbolt v1.4.3
 )
