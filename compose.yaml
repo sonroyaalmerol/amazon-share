@@ -1,5 +1,5 @@
 x-runtime: &runtime
-  image: amazon-share:local
+  image: ${IMAGE_PREFIX:-}amazon-share:${IMAGE_TAG:-local}
   user: "${APP_UID:-1000}:${APP_GID:-1000}"
   network_mode: host
   init: true
@@ -50,7 +50,7 @@ services:
 
   login:
     <<: *browser
-    image: amazon-share-login:local
+    image: ${IMAGE_PREFIX:-}amazon-share-login:${IMAGE_TAG:-local}
     build:
       context: .
       target: login

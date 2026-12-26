@@ -1,8 +1,91 @@
 # Amazon Share
 
-A private Go 1.27 HTTP service for one household's Amazon.ca account. A future bot can create and confirm an order of up to ten lines, read its status and poll a durable feed of changes. A member can also choose a delivery option from the quote before confirming. The account owner signs in through Hexium. The bot never receives a browser session, saved payment credentials, a list of addresses or Amazon order numbers.
+Amazon Share lets a household use one Amazon.ca account through a private HTTP API. A bot can look up products, request quotes for up to ten items, select delivery, confirm purchases and track shipments. The owner signs in through Hexium. The API keeps the browser session, payment credentials, address book and Amazon order numbers private.
 
-**Live purchasing is off by default.** The browser adapter uses the retail website. Its selectors are provisional and tested with local pages. Amazon may change checkout, require interaction or reject automation. Check the terms for your account before enabling it. Use a dedicated operating system account on a trusted host. Anyone able to control the browser profile can access the shared account directly.
+**Live purchasing is off by default. Quotes and previews still change the real cart.** The browser adapter uses the retail website. Its selectors are provisional and tested with local pages. Amazon may change checkout, require interaction or reject automation. Check the terms for your account before enabling it. Use a dedicated operating system account on a trusted host. Anyone able to control the browser profile can access the shared account directly.
+
+Start with [Docker Compose](#run-with-docker-compose) or [build from source](#start-locally). Then [configure members](#configure-members) and [check the account](#connect-amazonca). See the [bot API](#bot-contract) for integration or [recovery](#recovery) for uncertain purchases.
+
+The optional [Messenger client](cmd/messenger/README.md) supports connectivity checks and product lookup only. It cannot place orders.
+
+## Run with Docker Compose
+
+Use Docker Engine with Compose on x86-64 Linux. The image builds both Go commands and bundles SQLite support, certificates, fonts and the checksum-verified Hexium browser. Compose uses host networking so the API stays on `127.0.0.1:8787`. Run on a trusted host with unprivileged user namespaces enabled. The API runs as a non-root user with only SYS_CHROOT in its capability bounding set and uses a [modified Moby seccomp profile](https://github.com/moby/profiles/blob/8c7b0d245fcc96dcb12ded02e1c2a976933cda90/seccomp/default.json) to allow user, PID and network namespaces for Hexium's sandbox.
+
+Clone the repository and prepare the local files as a non-root user.
+
+```sh
+git clone https://github.com/sonroyaalmerol/amazon-share.git
+cd amazon-share
+export APP_UID="$(id -u)" APP_GID="$(id -g)"
+install -d -m 700 state
+test -e config.json || install -m 600 config.example.json config.json
+```
+
+Build both images locally with `docker compose build api login`. To use prebuilt images instead, sign in with `docker login ghcr.io` if the packages require access. Then run
+
+```sh
+export IMAGE_PREFIX=ghcr.io/sonroyaalmerol/ IMAGE_TAG="$(git rev-parse HEAD)"
+docker compose pull api login
+```
+
+[CI](https://github.com/sonroyaalmerol/amazon-share/actions/workflows/ci.yml) checks both Go modules and builds both Linux amd64 images on pull requests and pushes to `main`. Successful pushes publish `amazon-share` (API and Messenger) and `amazon-share-login` (remote sign-in) to GHCR with the full commit SHA and `latest`. Choose a published commit to keep both images in sync with the checkout. Repeat the image exports in each shell when using GHCR.
+
+Repeat the UID and GID export in new shells if your UID or GID differs from 1000. Compose mounts `config.json` read-only and persists the database and browser profile in `./state`. Keep `browser.profile` at `state/hexium` and omit `browser.binary` to use the bundled engine. Stop any native instance before sharing its state.
+
+For a new config, run `docker compose run --rm api token` privately for each member. Follow the [member setup](#configure-members). Keep `live` false during setup.
+
+```sh
+docker compose up -d api
+docker compose logs api
+```
+
+After config edits, run `docker compose up -d --force-recreate api`. Use `docker compose down` to stop. For owner commands, replace `./amazon-share` below with `docker compose run --rm api`. For [remote sign-in](#remote-sign-in), skip the desktop commands below. For desktop cart inspection or local login, use X11 or XWayland with an Xauthority file. Replace `login` with `cart` to inspect the cart.
+
+```sh
+docker compose stop api
+docker compose run --rm -e DISPLAY -e XAUTHLOCALHOSTNAME="$(hostname)" -e XAUTHORITY=/tmp/xauth \
+  -v /tmp/.X11-unix:/tmp/.X11-unix:ro \
+  -v "${XAUTHORITY:-$HOME/.Xauthority}:/tmp/xauth:ro" api login
+docker compose run --rm api check
+docker compose up -d api
+```
+
+## Remote sign-in
+
+Run the optional login service on the trusted Docker host. No desktop is required. Complete the Docker setup above first. The login service needs both directories even if you only use Amazon. For the optional [Messenger trial](cmd/messenger/README.md), prepare the sender allowlist in the same private directory. Set `MESSENGER_DIR` to override its location.
+
+From your computer, open an SSH session to the host with local forwarding and keep it open.
+
+```sh
+ssh -L 127.0.0.1:8788:127.0.0.1:8788 user@server
+```
+
+In that session, run these commands from the project root. Stop the API before Amazon sign-in so the profile is free. Wait for any purchases to finish first. For Facebook alone, skip the stop and leave Messenger running.
+
+```sh
+export APP_UID="$(id -u)" APP_GID="$(id -g)"
+install -d -m 700 "${MESSENGER_DIR:-$HOME/.local/share/amazon-share-messenger}"
+docker compose stop api
+docker compose up -d login
+docker compose exec login cat /tmp/login-url
+```
+
+Open the printed private link on the computer running the tunnel. The link grants full browser control until the login service stops. Keep it out of chat, logs and shared terminals. Use the original link again after a refresh. Never expose this port publicly.
+
+Select **Sign in** for Amazon or Facebook, check the address in the remote browser, sign in and complete verification. Select **Finish sign-in** before closing the tab. On a phone, use **Zoom in** to pan and **Keyboard** after tapping a field. Only one browser runs at a time. Closing the tab or five minutes without input ends the display. Closing does not undo changes to the browser profile or sign you out.
+
+- Amazon uses `state/hexium`. Finish checks order history and cart access. The timestamp records the last successful remote check. It cannot detect subsequent expiry.
+- Facebook uses a separate `hexium` profile inside the Messenger directory. Finish saves the required session values privately in `session.json`. The Messenger client reloads them automatically. **Session saved** means the file exists. **Connected** requires a recent Messenger connection report. If login fails, check `docker compose logs messenger` and use the same Facebook account as the registered device.
+
+Stop the login service when done. Restart the API only when you have finished all [owner checks](#connect-amazonca). Start Messenger separately as described in the [Messenger setup](cmd/messenger/README.md).
+
+```sh
+docker compose stop login
+docker compose up -d api
+```
+
+Protect both directories and their backups. The login container has access to both accounts. The display uses a private X11 authorization file and a local socket pair for VNC. Only the owner page listens on `127.0.0.1:8788`.
 
 ## Start locally
 
@@ -10,21 +93,47 @@ From the project root on Linux with Go 1.27 installed, run
 
 ```sh
 go build -o amazon-share ./cmd/amazon-share
-install -m 600 config.example.json config.json
+test -e config.json || install -m 600 config.example.json config.json
 ./amazon-share token
 ```
 
-Copy the generated token into the private config in place of `CHANGE_ME`. Generate a fresh token for each additional entry in `members`. Treat each token as permission to spend. Never put tokens in chat messages. Each entry holds a token and the **masked** card label ending in four digits. Two entries cannot share a card label. Never enter a card number, CVV or Amazon password in the config. There is no limit per order or in total.
+[Configure members](#configure-members), then run `./amazon-share serve`. To use another configuration file, run `./amazon-share -config /private/path/config.json serve`. Install [Hexium](internal/amazon/README.md) before using browser commands or requesting products and quotes.
 
-Run `./amazon-share serve`. The default listener is `127.0.0.1:8787`. Only numeric loopback addresses are accepted. Keep the bot on the same host or use an authenticated encrypted tunnel. Pass `-config /private/path/config.json` before the command to use another file. Relative profile paths and `state/orders.db` resolve beside the config. Protect the entire directory, including backups. The database holds purchase history in plaintext.
+## Configure members
 
-The masked card label alone identifies a member, with whitespace normalized. Copy the label from an existing order's details. The service keys history, events and idempotency by the card. A token rotation preserves history. A change to the card label creates a different history, and a database written by the earlier address and card model is not read. Do not reuse a card label between people or use indistinguishable saved cards. The site may show only a card brand and suffix. The server cannot tell two cards apart if Amazon displays them identically. Anyone holding a token can ship to any address saved on the Amazon account, charged to that member's card. The service never adds an address on Amazon.
+Keep `config.json` private (mode `0600`) and `live` set to `false` during setup. The default listener is `127.0.0.1:8787`. Only numeric loopback addresses are accepted. Keep the bot on the same host or use an authenticated encrypted tunnel. Relative browser profiles and `state/orders.db` resolve beside the config. The database holds plaintext purchase history. Protect that directory and its backups.
+
+For each entry in `members`, set both fields in [the example config](config.example.json) after copying it to `config.json`.
+
+- `token` replaces `CHANGE_ME` with a fresh value from `./amazon-share token` or `docker compose run --rm api token`. Keep tokens out of chat. In live mode, anyone with a token can charge the member's card and ship to any saved address. There is no spending limit.
+- `card` is the **complete masked card label** ending in four digits, copied from an existing order's details. Never enter a card number, CVV or Amazon password. Use a different label for each member. Amazon may show only the brand and last four digits, so avoid cards that look identical at checkout.
+
+The normalized card label identifies the member for order history, events and idempotency. Rotating a token preserves history. Changing the label creates a separate history. The service cannot read databases from the earlier address-and-card model.
+
+## Connect Amazon.ca
+
+Wait for active purchases to finish and stop the API before using the profile. For Compose, substitute `docker compose run --rm api` for `./amazon-share`. The profile lock coordinates Amazon Share processes only. Keep other browsers away from the profile.
+
+1. Use [remote sign-in](#remote-sign-in) or run `./amazon-share login` on a desktop as the service user. For desktop login, complete verification and press Enter in the terminal to close Hexium. Run `./amazon-share check` to verify sign-in and read the cart count.
+2. Inspect the shared cart with `./amazon-share cart` on a desktop or check it directly on Amazon.ca. Verify the saved labels and disable backup payments and automatic credits. The adapter cannot prevent later payment substitutions or shipment redirects.
+3. Keep `live` false. Use `./amazon-share product YOUR_ASIN [options.json]` to check [variants](examples/shirts.json) or [customization](examples/hat.json). For each member, prepare an [order file](examples/order.json) containing `items` and optional `delivery`. Compose includes the examples in the image. Mount a separate file for your own order.
+4. Run `./amazon-share preview 1 "YOUR_SAVED_LABEL" examples/order.json`. Replace `1` with the member's position starting at one and supply the full saved address including recipient and unit. Check the total, shipping and delivery choices. Preview stops at review and attempts to restore the cart. It can change checkout preferences. See [browser behavior](internal/amazon/README.md).
+5. Run `./amazon-share verify 1 AMAZON_ORDER_ID` with a known order for that member. This checks tracking and the card without importing the order. Verify that a different member fails the same check.
+6. Enable `live` only after the checks pass. Restart the API with `./amazon-share serve` or `docker compose up -d --force-recreate api`. **Confirmation can now spend real money.** If sign-in expires, stop the API and sign in again.
+
+### Shared cart risks
+
+Avoid shopping on the account during a quote or purchase. Amazon Share saves matching rows for later and selects only the requested rows. Someone checking out concurrently could buy those items. Concurrent changes can also cause verification to fail or cleanup to remove another person's units of the same ASIN.
+
+A crash can leave unchecked rows, extra units or items in Save for later. Row IDs do not survive a restart. A saved row stays saved if its ASIN remains active. Inspect any ASIN reported during cleanup.
+
+An unexpected quantity, payment or address can fail a quote or send a confirmed order to `review`. A relative delivery label such as `Tomorrow` can change overnight. Multiple Amazon order numbers also require [manual review](#recovery).
 
 ## Bot contract
 
 Map an authenticated chat identity to its token on the bot's backend. Choose the token from that mapping for every request. Do not let chat text choose the token or the card. The bot sends the address label chosen for each order. Send updates only to the corresponding private conversation. The API trusts whoever presents the token.
 
-Set `TOKEN` privately in the client environment. This example creates a draft for one line.
+Set `TOKEN` privately in the client environment. Replace the sample ASIN and address before using this example. The first request starts a quote against the real cart.
 
 ```sh
 base=http://127.0.0.1:8787/v1
@@ -70,7 +179,7 @@ Send `items`, `address` and optionally `delivery` to `POST /v1/orders`. Use a st
 
 An order takes 1 to 10 distinct ASINs. Each line combines the product request with `quantity` from 1 to 10. Supply the full saved address label including recipient and unit. The service collapses whitespace and never adds an address. Orders include `id`, `status`, `created_at`, `updated_at`, the current request and, when available, `quote` and `tracking`.
 
-To replace the items or address while pending, send the entire selection to `POST /v1/orders/{id}/selection` with the current quote ID. For example,
+To replace the items or address while pending, send the entire selection to `POST /v1/orders/{id}/selection` with the current quote ID.
 
 ```json
 {
@@ -86,7 +195,7 @@ This clears prior delivery choices because shipment groups can change. Wait for 
 
 A quote includes `id`, `expires_at`, `total_cents`, `shipping_cents` and `shipments`. All amounts are in CAD cents. Shipping is net of shipping discounts. The optional `items` list identifies each reviewed ASIN and quantity with `title`, `seller` and displayed `price_cents` when identifiable. The optional `breakdown` preserves recognized checkout rows in page order, including taxes, fees, discounts and the total. Each row has a `label` and signed `amount_cents`, or null for an unparsed value. Use `total_cents` directly. Summing rows would double-count the total.
 
-Each shipment lists `asins`, `options` and `selected`. Copy the entire shipment's ASIN set and the exact option label and price to `POST /v1/orders/{id}/delivery`. Include the quote ID to guard against stale edits. For example,
+Each shipment lists `asins`, `options` and `selected`. Copy the entire shipment's ASIN set and the exact option label and price to `POST /v1/orders/{id}/delivery`. Include the quote ID to guard against stale edits.
 
 ```json
 {
@@ -105,28 +214,6 @@ After verification, `tracking` lists each shipment's `status` and any recognized
 
 Poll the event feed separately per card. Start at zero, deliver changes in order and persist the last processed cursor after delivery. Deduplicate by card and cursor across retries. The server does not contact messaging platforms. It tracks purchases it placed or reconciled, with no general access to the account's order history.
 
-## Connect Amazon.ca
-
-1. Install [Hexium](internal/amazon/README.md). Stop the server before using owner commands. Run `./amazon-share login` on a graphical desktop as the same OS user that runs the service. Sign in manually, including MFA. Press Enter in the terminal once signed in. Run `./amazon-share check` to verify the saved session and that the cart loads. It logs the number of active cart items. This reads Amazon.ca without submitting changes.
-2. Run `./amazon-share cart` to review the shared cart in Hexium. Press Enter in the terminal to close Hexium. A profile lock in the browser profile lets only one `amazon-share` process use the profile at a time. Check saved labels and turn off backup payment methods and automatic application of credits. The browser can verify the displayed selection only. It cannot control later payment substitutions, redirects of shipments or manual edits on Amazon.
-3. With `live` still false, run `./amazon-share preview 1 "YOUR_SAVED_LABEL" examples/order.json` using the full saved address label in quotes and a real order file. The number is the member's position starting at one. The order file holds `items`, each line with the fields of an order line, as in `examples/order.json`, and optional `delivery` choices. `examples/shirts.json` and `examples/hat.json` show only the `variant` and `customization` item fields for `product`. Preview adds each line with its ordered quantity and checks the review page against every line. It prints the quote as JSON, with the total, the net shipping charge and each shipment's offered options, selected option and extra cost. Run `./amazon-share product YOUR_ASIN [options.json]` to list the variants and customization fields of an item, including required fields and allowed values. It lists customization fields only when the options file sets `accept_customization_terms` to true. Customization supports text fields and selectable options only. A file upload is reported as unsupported. A preview saves active cart lines of each order ASIN for later. It ticks only the order's rows. It then follows the offer page between the cart and checkout and runs the checkout checks. It stops before submitting. It deletes the order's own units and restores the ticks of other cart items before it returns, both on success and on failure. It moves the rows it saved back to the cart. A saved row stays in Save for later and is reported when its ASIN is still in the active cart. A preview may change checkout preferences. Repeat per member. See the [browser setup](internal/amazon/README.md).
-4. Run `./amazon-share verify 1 AMAZON_ORDER_ID` with a known order for that member to test tracking. Verification matches the card only. This reads order details without importing them. Test the same order against a different member and check that verification fails.
-5. Only after checking the results, set `live` to true and restart `./amazon-share serve`. A confirmed request can now spend real money. Never share the browser profile with another process. The profile lock only stops another `amazon-share` process. If sign-in expires, stop the server and repeat login.
-
-Other activity on the shared account can still interfere with a checkout:
-
-- Someone adds or ticks an item, or changes the order's quantity, during checkout. The review fails and nothing is bought. The order goes to `failed` while quoting and to `review` after confirmation.
-- Someone checks out on another device during the same checkout. Their items are unticked, and their purchase can include the order's items.
-- A crash or kill leaves other cart items unticked or in Save for later, and the order's own units in the cart. The row ids are not saved.
-- A submission attempt or a failed cleanup can leave the order's units in the active cart. A saved line of the same ASIN stays in Save for later, and the error names the ASIN.
-- Someone adds the same ASIN during a failing checkout. The cleanup may reduce or delete their units.
-- Every order moves the shared cart, also when `live` is false, because quoting builds the cart and checks out up to the review page.
-- A customized item whose cart quantity cannot be raised to the ordered quantity fails checkout.
-- A delivery label that shows a relative date, such as `Tomorrow`, can change overnight. A confirmed quote then fails closed and the order goes to `review`.
-- An order that produces several Amazon order numbers fails confirmation and goes to `review`.
-- Mixed active shipment states retain the previous overall status, initially `ordered`.
-- Account-wide address or payment changes during checkout fail the review.
-
 ## Recovery
 
 The worker serializes browser access. It wakes for new work, the next quote expiry or a scheduled tracking check. A busy browser can delay the recorded expiry, so confirmation and purchase also check the deadline. An order starts at `quoting` and moves to `pending` with a quote, or to `failed` when the quote fails. A quote expires after 15 minutes from the quote time and sets the order to `expired`. An order that is still `quoting` also expires 15 minutes after its last update. A confirmed order progresses through `queued` and `placing`. Tracking states include `ordered`, `arriving`, `shipped`, `out_for_delivery`, `delayed`, `delivered`, `cancelled` and `partially_delivered`. Live tracking checks active orders about every 15 minutes. Treat status as the last verified observation.
@@ -140,4 +227,12 @@ Back up the config and database while stopped. Restoring stale state can lose id
 
 ## Verification
 
-Run `go vet ./...` and `go test -race -cover ./...`. Install Hexium to include the browser tests. Tests use temporary profiles and local fixtures. They do not validate current Amazon.ca markup or place a real order.
+Run both modules from the repository root with Go 1.27.5 and a C compiler.
+
+```sh
+go vet ./...
+go test -race -cover ./...
+(cd cmd/messenger && go vet ./... && go test -race -cover ./...)
+```
+
+Install [Hexium](internal/amazon/README.md) to include the browser tests. Tests use temporary profiles and local fixtures. They do not validate current Amazon.ca markup or place a real order.

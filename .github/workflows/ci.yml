@@ -1,0 +1,74 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
+        with:
+          go-version-file: cmd/messenger/go.mod
+          cache-dependency-path: |
+            go.sum
+            cmd/messenger/go.sum
+      - name: Check both Go modules
+        run: |
+          go vet ./...
+          go test -race -cover ./...
+          cd cmd/messenger
+          go vet ./...
+          go test -race -cover ./...
+      - name: Build API and login images
+        if: github.event_name == 'pull_request'
+        run: docker compose build api login
+
+  publish:
+    if: github.event_name == 'push'
+    needs: test
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    concurrency:
+      group: images-${{ github.ref }}
+      cancel-in-progress: false
+    env:
+      IMAGE_PREFIX: ghcr.io/${{ github.repository_owner }}/
+      IMAGE_TAG: ${{ github.sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Build API and login images
+        run: docker compose build api login
+      - name: Sign in to GHCR
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Publish commit tags
+        run: docker compose push api login
+      - name: Update latest for the current main commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          head_sha=$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)
+          if [ "$head_sha" != "$GITHUB_SHA" ]; then
+            echo "Skipping latest because main has moved"
+            exit 0
+          fi
+          for name in amazon-share amazon-share-login; do
+            docker tag "$IMAGE_PREFIX$name:$IMAGE_TAG" "$IMAGE_PREFIX$name:latest"
+          done
+          IMAGE_TAG=latest docker compose push api login

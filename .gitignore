@@ -5,3 +5,7 @@
 *.test
 coverage.out
 /cmd/messenger/messenger
+*.db-*
+session.json
+messenger.json
+messenger-status.json
