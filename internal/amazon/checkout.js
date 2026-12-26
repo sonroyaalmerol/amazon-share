@@ -45,7 +45,8 @@
         unitCount: '[id^="lineItemQuantity_"] [data-a-selector="inner-value"]',
         totalRow: '.order-summary-line-definition',
     }
-    const check = ok => { if (!ok) throw Error('unverified checkout') }
+    // Hexium drops the message of a thrown Error but keeps a thrown string.
+    const check = (ok, reason) => { if (!ok) throw reason ? 'unverified checkout: ' + reason : Error('unverified checkout') }
     check(location.origin === origin)
     for (const [key, value] of Object.entries(overrides ?? {})) {
         check(Object.hasOwn(selectors, key) && value.trim())
@@ -460,22 +461,28 @@
     const network = () => {
         const parts = /^.*\b(Mastercard|Visa|American Express|Amex)®?(?: \D*)? (?:••••|ending in) (\d{4})$/i.exec(pair.card)
         check(parts)
-        return {brand:parts[1].toLowerCase(), digits:parts[2]}
+        return {brand:networkName(parts[1]), digits:parts[2]}
     }
+    // Amazon shortens American Express to Amex in some places.
+    const networkName = label => label.toLowerCase().replace('american express', 'amex')
+    // Describes a card label for the log without its digits.
+    const masked = label => JSON.stringify(label.replace(/\d/g, '#').slice(0, 60))
     const cardMatches = () => {
         const {brand, digits} = network()
         const label = text(one('selectedCard'))
-        return label.toLowerCase() === 'paying with '+brand+' '+digits &&
+        return networkName(label) === 'paying with '+brand+' '+digits &&
             text(one('selectedPayment')) === label
     }
     const paymentChoice = () => {
         const {brand,digits} = network()
         const choices = [...document.querySelectorAll(paymentInstrument)]
         const matching = choices.filter(c => text(c.closest('label')).endsWith(digits))
-        check(matching.length <= 1)
+        check(matching.length <= 1, matching.length + ' saved cards share the same last digits')
         if (!matching.length) return ''
         const choice = matching[0]
-        check(choice.checkVisibility() && text(choice.closest('label')).toLowerCase() === brand+' ending in '+digits)
+        const label = text(choice.closest('label'))
+        check(networkName(label) === brand+' ending in '+digits, 'saved card reads ' + masked(label))
+        check(choice.checkVisibility(), 'saved card is hidden')
         return choice
     }
     // Finds the saved addresses that a loose description such as "Alex 32 main" fits.
@@ -578,7 +585,7 @@
             if (!one('selectedCard')) return document.querySelector(paymentInstrument) ? edit : ''
             if (cardMatches()) return 'ok'
             if (step === cardVerify) {
-                check(!location.pathname.endsWith('/spc'))
+                check(!location.pathname.endsWith('/spc'), 'review reads ' + masked(text(one('selectedCard'))))
                 return ''
             }
             if (document.querySelector(paymentInstrument)) return edit
@@ -597,7 +604,8 @@
             return wakeAfter(cardChangeInterval)
         }
         if (!location.pathname.endsWith('/pay') || !document.querySelector(paymentInstrument)) return ''
-        check(addressMatches())
+        if (!one('recipient') || !one('destination')) return ''
+        check(addressMatches(), 'selected address changed')
         const choice = paymentChoice()
         if (!choice) return ''
         if (step === 'cardChoose') return choice.checked ? 'ok' : click(choice)

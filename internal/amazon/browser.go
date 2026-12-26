@@ -476,11 +476,30 @@ func (s *session) step(name string) (string, error) {
 
 type stepFailure struct {
 	step   string
+	reason string
 	thrown bool
 }
 
+var checkReason = regexp.MustCompile(`unverified checkout: ([^\n]+)`)
+
+func newStepFailure(step string, err error) *stepFailure {
+	failure := &stepFailure{step: step}
+	var thrown *rod.EvalError
+	if errors.As(err, &thrown) {
+		failure.thrown = true
+		if match := checkReason.FindStringSubmatch(thrown.Error()); match != nil {
+			failure.reason = match[1]
+		}
+	}
+	return failure
+}
+
 func (e *stepFailure) Error() string {
-	return fmt.Sprintf("failed %s %v", e.step, errVerification)
+	message := fmt.Sprintf("failed %s %v", e.step, errVerification)
+	if e.reason != "" {
+		message += ": " + e.reason
+	}
+	return message
 }
 
 func (e *stepFailure) Unwrap() error {
@@ -557,7 +576,7 @@ func (s *session) stepArg(name, arg string) (string, error) {
 			if errors.As(err, new(*rod.ObjectNotFoundError)) || errors.Is(err, cdp.ErrObjNotFound) {
 				continue
 			}
-			return "", &stepFailure{step: name, thrown: errors.As(err, new(*rod.EvalError))}
+			return "", newStepFailure(name, err)
 		}
 		if result.Subtype != proto.RuntimeRemoteObjectSubtypePromise {
 			return result.Value.Str(), nil

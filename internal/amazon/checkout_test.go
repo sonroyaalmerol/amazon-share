@@ -63,6 +63,10 @@ const visaPayPage = `<label><input type="radio" checked id="card" name="ppw-inst
 <label><input type="radio" name="ppw-instrumentRowSelection">MasterCard ending in 6789</label>
 <div id="checkout-primary-continue-button-id">Use this payment method<input type="submit" onclick="if(card.checked)location.href='/checkout/p/test/spc'"></div>`
 
+const amexPayPage = `<label><input type="radio" checked name="ppw-instrumentRowSelection">Visa ending in 6789</label>
+<label><input type="radio" id="card" name="ppw-instrumentRowSelection">Amex ending in 1234</label>
+<div id="checkout-primary-continue-button-id">Use this payment method<input type="submit" onclick="if(card.checked)location.href='/checkout/p/test/spc'"></div>`
+
 const delayedPayPage = `<label><input type="radio" checked name="ppw-instrumentRowSelection">Visa ending in 6789</label>
 <div id="late-instrument"></div>
 <div id="checkout-primary-continue-button-id">Use this payment method<input type="submit" onclick="if(document.getElementById('card').checked)location.href='/checkout/p/test/spc'"></div>
@@ -1070,8 +1074,8 @@ func TestCanadianCheckout(t *testing.T) {
 		{"spaced postal code", "", "", "m1k 5j3", "", "", true, ""},
 		{"joined postal code", "", "", "32 main M1K5J3", "", "", true, ""},
 		{"late matching payment", "", "", "", "", delayedPayPage, true, ""},
-		{"duplicate payment", "", "", "", "", duplicatePayPage, true, "failed cardChoose verification"},
-		{"second payment", "Mastercard 1234", "Mastercard 1234 and gift balance", "", "", "", true, "failed cardVerify verification"},
+		{"duplicate payment", "", "", "", "", duplicatePayPage, true, "failed cardChoose verification: 2 saved cards share the same last digits"},
+		{"second payment", "Mastercard 1234", "Mastercard 1234 and gift balance", "", "", "", true, `failed cardVerify verification: review reads "Paying with Mastercard #### and gift balance"`},
 		{"zero total", "$12.10", "$0.00", "", "", "", true, "failed preview verification"},
 		{"regulatory fee row", orderTotalRow, `<div class="order-summary-line-term">Estimated Regulatory Fees:</div><div class="order-summary-line-definition">$0.50</div>` + orderTotalRow, "", "", "", true, ""},
 		{"promotion summary row", orderTotalRow, `<div class="order-summary-line-term">Promotion applied::</div><div class="order-summary-line-definition">--</div>` + orderTotalRow, "", "", "", true, ""},
@@ -1093,7 +1097,11 @@ func TestCanadianCheckout(t *testing.T) {
 		{"co-branded ending in", "", "", "", "Example Trust Bank Mastercard Card Co ending in 1234", "", true, ""},
 		{"last network wins", "", "", "", "Example Visa Mastercard Card Co •••• 1234", "", true, ""},
 		{"similar brand word", "Mastercard 1234", "Visa 1234", "", "Visage Card •••• 1234", visaPayPage, true, "failed cardChoose verification"},
-		{"co-branded wrong brand", "", "", "", "Example Trust Bank Visa Card Co •••• 1234", "", true, "failed cardChoose verification"},
+		{"amex shown short", "Mastercard 1234", "Amex 1234", "", "American Express •••• 1234", amexPayPage, true, ""},
+		{"amex shown in full", "Mastercard 1234", "American Express 1234", "", "American Express •••• 1234", strings.Replace(amexPayPage, "Amex", "American Express", 1), true, ""},
+		{"amex configured short", "Mastercard 1234", "American Express 1234", "", "Amex •••• 1234", amexPayPage, true, ""},
+		{"amex wrong brand", "", "", "", "American Express •••• 1234", "", true, `failed cardChoose verification: saved card reads "MasterCard ending in ####"`},
+		{"co-branded wrong brand", "", "", "", "Example Trust Bank Visa Card Co •••• 1234", "", true, `failed cardChoose verification: saved card reads "MasterCard ending in ####"`},
 		{"co-branded wrong digits", "", "", "", "Example Trust Bank Mastercard Card Co •••• 9999", "", true, "waiting for cardChoose: context deadline exceeded"},
 		{"late payment change", selectedCardMarkup, latePaymentChangeMarkup, "", "", "", true, ""},
 		{"missing payment change button", "", "", "", "", missingPaymentChangePage, true, ""},
