@@ -2,7 +2,7 @@
 
 This experimental Linux client uses [mautrix-meta](https://github.com/mautrix/meta) and whatsmeow directly. It opens outbound connections and registers a Messenger device on first use. You don't need a Page, webhook or Matrix server. Meta may restrict the account or change the protocol. Live compatibility is unverified.
 
-The allowlist controls replies. Signing in gives the client access to the account's inbox, including messages from other people. The client can still acknowledge delivery. Use an account whose inbox you are comfortable exposing to this host. The bot does not log chat text or maintain a transcript. Protect the private directory and its backups. It contains plaintext session cookies, any configured Amazon tokens and a SQLite database with device keys and protocol state.
+The allowlist controls replies. Signing in gives the client access to the account's inbox, including messages from other people. The client can still acknowledge delivery. Use an account whose inbox you are comfortable exposing to this host. The bot does not log chat text or maintain a transcript. Protect the private directory and its backups. It contains plaintext session cookies, any configured Amazon tokens and SQLite databases with device keys, protocol state, order subscriptions and event cursors.
 
 ## Start with no Amazon credentials
 
@@ -43,11 +43,24 @@ The login service saves the session to `session.json` with mode 0600. The client
 
 Only new encrypted direct messages qualify. The bot skips earlier messages, ignores its own messages and suppresses the last 128 accepted message IDs in memory. A full queue drops new requests. Use Ctrl+C to stop the native client or run `docker compose stop messenger`. Restart the client after editing the allowlist. Keep the same private directory for the same account. To revoke access, stop the bot and revoke the session and device in Facebook and Messenger settings.
 
-## Optional product lookup
+## Shop in a private chat
 
-Start [Amazon Share](../../README.md#configure-members) at `127.0.0.1:8787`. Replace a member's empty value with their Amazon Share token locally and restart. **The token grants spending access to the API.** Leave it empty for a connectivity test. The bot only calls the product options endpoint and has no order commands.
+Run the matching [Amazon Share API](../../README.md#configure-members) on `127.0.0.1:8787`. Replace each approved sender's empty value in `messenger.json` with their own member token and restart Messenger. The client rejects a nonempty token assigned to multiple senders. Each token grants access to that card's order history, previous addresses and checkout. Keep tokens out of messages. The review shows the recipient, saved address and last four digits of the assigned card in chat.
 
-Send `asin B012345678` or a full link such as `https://www.amazon.ca/dp/B012345678`. The bot extracts the ASIN and returns the title and displayed price. It ignores shortened links. Send `help` for available commands.
+**Review existing mappings before upgrading.** A sender previously enabled for product lookup can now place orders when the API has `live` enabled. Start with `live` false and complete the [owner checks](../../README.md#connect-amazonca) before enabling purchases. Quotes change the real shared Amazon cart even in preview mode. Avoid shopping on the shared account during checkout.
+
+Send one command per message. Use `help` for a summary.
+
+1. Send a full Amazon.ca product link or `asin B012345678` with a real ten-character ASIN. Short links are ignored. Use `variants` and `variant 2` to select an option. Send `product` to see the current selection. For customization, review the linked terms before sending `accept terms`. Use `options 1` and `set 1 Royal Blue` with the field number and exact value. Complete fields in order. Changing a field clears later answers.
+2. Send `add` for one unit or `add 2` for two. Repeat with more links for up to ten distinct products. Use `buy 2` to start a single-product cart when empty. It still requires checkout and confirmation. Send `cart` to see line numbers, `qty 1 3` to set line 1 to three units, or `remove 1` to remove it.
+3. Send `address` followed by the complete saved Amazon address label, including recipient and unit. You can also send `addresses` and then `address 1` to reuse a label from your Amazon Share history. Check that the address is still saved. The client cannot browse the Amazon address book or add an address.
+4. Send `checkout`. Wait for the quote or send `status`. Check the items, address, assigned card, shipping, total in CAD and expiry. For shipment 1, option 2, send `delivery 1 2`. Use `delivery default` to restore Amazon's defaults. To change items or address send `edit`, make changes and send `checkout` again. Each update requires a fresh review.
+5. Send `cancel` to clear a local cart or discard a reviewed pending quote. If the quote is still being prepared, wait for review first. This cannot cancel a submitted purchase. In preview mode the workflow ends at review. In live mode, send the exact `confirm CODE` from the current quote within 15 minutes to authorize the purchase. A queued order still needs Amazon verification.
+6. Send `orders` for history or `status ID` to check an order. If submission is uncertain or the status is `review`, ask the owner to [check Amazon](../../README.md#recovery) before retrying. Never start a replacement purchase while the result is uncertain.
+
+Local carts and review codes reset when the client restarts or reloads a session. Resume a submitted quote with `orders` and `status ID`. For a lost quote response in the same chat, repeat `checkout` without changing the cart to reuse the request key.
+
+Messenger checks for updates every ten seconds while connected. The API checks active shipments roughly every 15 minutes. Messenger saves subscriptions and cursors in `tracking.db` for each sender and token. A restart during delivery can repeat a notice. Rotating a token resets automatic subscriptions for that sender. Order history remains available through the replacement token for the same card.
 
 ## Verification
 

@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -10,6 +11,7 @@ import (
 	"os/signal"
 	"slices"
 	"strconv"
+	"strings"
 	"syscall"
 	"time"
 
@@ -50,7 +52,12 @@ func readConfig(r io.Reader) (config, error) {
 	if len(cfg.Members) == 0 {
 		return config{}, errors.New("no allowed senders")
 	}
-	for id := range cfg.Members {
+	seen := make(map[string]bool)
+	for id, token := range cfg.Members {
+		if token != "" && (seen[token] || strings.TrimSpace(token) != token) {
+			return config{}, errors.New("each shopping sender needs a distinct token without surrounding whitespace")
+		}
+		seen[token] = true
 		if !validID(id) || id == self {
 			return config{}, errors.New("expected a numeric sender ID distinct from c_user")
 		}
@@ -123,7 +130,7 @@ func (cfg config) incoming(evt *events.FBMessage, since time.Time) (request, boo
 	return request{i.Chat, token, text, i.ID}, true
 }
 
-func listen(ctx context.Context, client *whatsmeow.Client, cfg config, report func(string)) error {
+func listen(ctx context.Context, client *whatsmeow.Client, cfg config, report func(string), tracking *sql.DB) error {
 	queue := make(chan request, 16)
 	failed := make(chan struct{}, 1)
 	since := time.Now()
@@ -152,6 +159,34 @@ func listen(ctx context.Context, client *whatsmeow.Client, cfg config, report fu
 		return errors.New("Messenger connection failed")
 	}
 	defer client.Disconnect()
+	send := func(ctx context.Context, sender, text string) error {
+		to := types.NewJID(sender, types.MessengerServer)
+		for text != "" {
+			part := text
+			if len(text) > 1800 {
+				n := strings.LastIndexByte(text[:1800], '\n')
+				if n <= 0 {
+					n = 1800
+					for text[n]&0xc0 == 0x80 {
+						n--
+					}
+				}
+				part = text[:n]
+			}
+			sendCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
+			_, err := client.SendFBMessage(sendCtx, to, message(part), nil)
+			cancel()
+			if err != nil {
+				return err
+			}
+			text = strings.TrimPrefix(text[len(part):], "\n")
+		}
+		return nil
+	}
+	chats := map[string]*conversation{}
+	notify := orderNotifications(chats, send)
+	updates := time.NewTicker(10 * time.Second)
+	defer updates.Stop()
 	var recent [128]string
 	index := 0
 	for {
@@ -160,6 +195,10 @@ func listen(ctx context.Context, client *whatsmeow.Client, cfg config, report fu
 			return nil
 		case <-failed:
 			return errors.New("Messenger session ended, check login")
+		case <-updates.C:
+			if client.IsConnected() && pollTracking(ctx, tracking, catalogClient, cfg.Members, notify) != nil {
+				fmt.Fprintln(os.Stderr, "Messenger update failed. Will retry.")
+			}
 		case req := <-queue:
 			key := req.to.User + ":" + req.id
 			if slices.Contains(recent[:], key) {
@@ -167,14 +206,17 @@ func listen(ctx context.Context, client *whatsmeow.Client, cfg config, report fu
 			}
 			recent[index] = key
 			index = (index + 1) % len(recent)
-			answer := reply(ctx, req.token, req.text)
+			chat := chats[req.to.User]
+			if chat == nil {
+				chat = &conversation{client: catalogClient, db: tracking, sender: req.to.User, token: req.token}
+				chats[req.to.User] = chat
+			}
+			answer := chat.handle(ctx, req.text, req.id)
 			if answer == "" {
 				continue
 			}
-			sendCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
-			_, err := client.SendFBMessage(sendCtx, req.to, message(answer), nil)
-			cancel()
-			if err != nil {
+			if send(ctx, req.to.User, answer) != nil {
+				chat.reviewed = nil
 				fmt.Fprintln(os.Stderr, "Messenger reply failed.")
 			}
 		}
@@ -218,6 +260,14 @@ func run(ctx context.Context) error {
 		return errors.New("cannot open Messenger device database")
 	}
 	defer db.Close()
+	tracking, err := sql.Open("sqlite3", "file:tracking.db")
+	if err != nil {
+		return errors.New("cannot open tracking database")
+	}
+	defer tracking.Close()
+	if initTracking(tracking) != nil {
+		return errors.New("cannot initialize tracking database")
+	}
 	tick := time.NewTicker(2 * time.Second)
 	defer tick.Stop()
 	return supervise(ctx, cfg, tick.C, func(ctx context.Context, cfg config, report func(string)) error {
@@ -227,7 +277,7 @@ func run(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		return listen(ctx, client, cfg, report)
+		return listen(ctx, client, cfg, report, tracking)
 	})
 }
 

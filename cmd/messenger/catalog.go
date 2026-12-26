@@ -1,8 +1,10 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"regexp"
@@ -16,70 +18,63 @@ var (
 	catalogClient = newCatalogClient(nil)
 )
 
-func newCatalogClient(transport http.RoundTripper) *http.Client {
-	return &http.Client{
-		Transport:     transport,
-		Timeout:       55 * time.Second,
-		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-	}
-}
-
-func reply(ctx context.Context, token, text string) string {
-	return catalogReply(ctx, catalogClient, token, text)
-}
-
-func catalogReply(ctx context.Context, client *http.Client, token, text string) string {
-	text = strings.TrimSpace(text)
-	switch strings.ToLower(text) {
-	case "ping":
-		return "pong"
-	case "help":
-		if token == "" {
-			return "Send ping to test the connection. Product lookup is disabled."
-		}
-		return "Send an Amazon.ca product link or asin B012345678 for the title and price. I can't place orders."
-	}
-	if token == "" {
-		return ""
-	}
+func productASIN(text string) string {
 	if match := productLink.FindStringSubmatch(text); match != nil {
-		text = strings.ToUpper(match[1])
-	} else if code, ok := strings.CutPrefix(text, "asin "); ok {
-		text = strings.ToUpper(code)
-	} else {
-		return ""
+		return strings.ToUpper(match[1])
 	}
-	if !asinPattern.MatchString(text) {
-		return ""
+	if code, ok := strings.CutPrefix(strings.ToLower(text), "asin "); ok {
+		if asin := strings.ToUpper(code); asinPattern.MatchString(asin) {
+			return asin
+		}
 	}
-	asin := text
-	const unavailable = "I couldn't look up this product."
-	body := strings.NewReader(`{"asin":"` + asin + `"}`)
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://127.0.0.1:8787/v1/products/options", body)
+	return ""
+}
+
+func newCatalogClient(transport http.RoundTripper) *http.Client {
+	return &http.Client{Transport: transport, Timeout: 55 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+}
+
+type httpError int
+
+func (e httpError) Error() string { return http.StatusText(int(e)) }
+
+func api(ctx context.Context, client *http.Client, token, path, key string, body, out any) error {
+	method := http.MethodGet
+	var reader io.Reader
+	if body != nil {
+		method = http.MethodPost
+		data, err := json.Marshal(body)
+		if err != nil {
+			return err
+		}
+		if len(data) > 16384 {
+			return httpError(413)
+		}
+		reader = bytes.NewReader(data)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, "http://127.0.0.1:8787/v1"+path, reader)
 	if err != nil {
-		return unavailable
+		return err
 	}
 	req.Header.Set("Authorization", "Bearer "+token)
-	req.Header.Set("Content-Type", "application/json")
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	if key != "" {
+		req.Header.Set("Idempotency-Key", key)
+	}
 	resp, err := client.Do(req)
 	if err != nil {
-		return unavailable
+		return err
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return unavailable
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return httpError(resp.StatusCode)
 	}
-	var product struct {
-		ASIN  string `json:"asin"`
-		Title string `json:"title"`
-		Price string `json:"price"`
+	const limit = 16 << 20
+	data, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
+	if err != nil || len(data) > limit {
+		return errors.New("invalid API response")
 	}
-	data, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-	if err != nil || json.Unmarshal(data, &product) != nil || product.ASIN != asin || strings.TrimSpace(product.Title) == "" {
-		return unavailable
-	}
-	if strings.TrimSpace(product.Price) == "" {
-		product.Price = "Price unavailable"
-	}
-	return product.Title + "\n" + product.Price
+	return json.Unmarshal(data, out)
 }

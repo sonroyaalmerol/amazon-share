@@ -47,6 +47,7 @@ func (s *Server) router() *http.ServeMux {
 	register("POST /v1/orders", s.create)
 	register("POST /v1/products/options", s.options)
 	register("POST /v1/orders/{id}/confirm", s.confirm)
+	register("POST /v1/orders/{id}/cancel", s.cancel)
 	register("POST /v1/orders/{id}/selection", s.selection)
 	register("POST /v1/orders/{id}/delivery", s.delivery)
 	register("GET /v1/orders", s.list)
@@ -80,9 +81,10 @@ func decode(w http.ResponseWriter, r *http.Request, body any) bool {
 	return dec.Decode(body) == nil && dec.Decode(new(any)) == io.EOF
 }
 
-func (s *Server) capabilities(w http.ResponseWriter, _ *http.Request, _ account) {
+func (s *Server) capabilities(w http.ResponseWriter, _ *http.Request, a account) {
 	respond(w, http.StatusOK, map[string]any{
 		"live":                   s.live,
+		"card_last_four":         a.card[len(a.card)-4:],
 		"product_options":        s.Catalog != nil,
 		"currency":               "CAD",
 		"max_lines":              amazon.MaxLines,
@@ -164,6 +166,31 @@ func (s *Server) signal() {
 	case s.wake <- struct{}{}:
 	default:
 	}
+}
+
+func (s *Server) cancel(w http.ResponseWriter, r *http.Request, a account) {
+	var body struct {
+		Quote string `json:"quote"`
+	}
+	if !decode(w, r, &body) || body.Quote == "" {
+		reject(w, 400)
+		return
+	}
+	var rec record
+	err := s.db.Update(func(tx *bolt.Tx) error {
+		b := tx.Bucket(a.key)
+		var err error
+		rec, err = get(b, r.PathValue("id"))
+		if err != nil {
+			return err
+		}
+		o := rec.Order
+		if o.Status != pending || o.Quote == nil || o.Quote.ID != body.Quote || s.stale(o) {
+			return conflict
+		}
+		return s.save(b, &rec, cancelled)
+	})
+	respond(w, 200, rec.Order, err)
 }
 
 func (s *Server) confirm(w http.ResponseWriter, r *http.Request, a account) {

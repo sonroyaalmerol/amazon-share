@@ -21,7 +21,7 @@ func TestPrivateMessages(t *testing.T) {
 	event.Info.Timestamp = start.Add(time.Second)
 	event.Info.ID = "test"
 	req, ok := cfg.incoming(&event, start)
-	if !ok || req.to != sender || req.token != "one" || reply(t.Context(), req.token, req.text) != "pong" {
+	if !ok || req.to != sender || req.token != "one" || new(conversation).handle(t.Context(), req.text, req.id) != "pong" {
 		t.Fatal("expected private reply")
 	}
 	for name, change := range map[string]func(*events.FBMessage){
@@ -44,13 +44,13 @@ func TestPrivateMessages(t *testing.T) {
 
 func TestConfig(t *testing.T) {
 	const start = `{"cookies":{"c_user":"123","xs":"secret","datr":"secret"},"members":`
-	for _, members := range []string{`{}`, `{"123":""}`, `{"012":""}`, `{"guest":"secret"}`, `{"234":""},"extra":true`} {
+	for _, members := range []string{`{}`, `{"123":""}`, `{"012":""}`, `{"guest":"secret"}`, `{"234":"secret","345":"secret"}`, `{"234":"secret "}`, `{"234":""},"extra":true`} {
 		if _, err := readConfig(strings.NewReader(start + members + "}")); err == nil || strings.Contains(err.Error(), "secret") {
 			t.Fatal("unsafe config accepted or leaked")
 		}
 	}
-	cfg, err := readConfig(strings.NewReader(start + `{"234":""}}`))
-	if err != nil || len(cfg.Members) != 1 {
+	cfg, err := readConfig(strings.NewReader(start + `{"234":"","345":"","456":"one","567":"two"}}`))
+	if err != nil || len(cfg.Members) != 4 {
 		t.Fatal("expected trial mode")
 	}
 }

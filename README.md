@@ -6,7 +6,7 @@ Amazon Share lets a household use one Amazon.ca account through a private HTTP A
 
 Start with [Docker Compose](#run-with-docker-compose) or [build from source](#start-locally). Then [configure members](#configure-members) and [check the account](#connect-amazonca). See the [bot API](#bot-contract) for integration or [recovery](#recovery) for uncertain purchases.
 
-The optional [Messenger client](cmd/messenger/README.md) supports connectivity checks and product lookup only. It cannot place orders.
+The optional [Messenger client](cmd/messenger/README.md#shop-in-a-private-chat) supports product selection, carts, quotes, delivery, purchase confirmation and tracking in encrypted direct messages. **When live purchasing is on, each sender with a configured token can spend on the assigned card.** Review the allowlist before upgrading.
 
 ## Run with Docker Compose
 
@@ -152,10 +152,11 @@ curl -sS -H "Authorization: Bearer $TOKEN" "$base/events?after=0"
 | Request | Result |
 | --- | --- |
 | `POST /v1/orders` | Creates a `quoting` order (201). Repeating the same key, lines and address returns the existing record (200) and ignores `delivery`. A different payload for that key, including a different address or reordered lines, conflicts (409). |
-| `GET /v1/capabilities` | Returns the live setting, catalog configuration, currency and limits. |
+| `GET /v1/capabilities` | Returns the live setting, assigned card’s last four digits, catalog configuration, currency and limits. |
 | `POST /v1/orders/{id}/selection` | Replaces items and address on a pending order and requests a fresh quote (202). |
 | `POST /v1/products/options` | Reads the product page and returns variants, customization fields and `ready` for an item, without touching the cart. |
 | `POST /v1/orders/{id}/delivery` | Sets `delivery` on a pending order, clears its quote and returns the order at `quoting` (202). An empty list clears the stored choices. A non-pending order conflicts (409). Invalid choices return 400. An optional `quote` ID must match the current quote (409). Works while `live` is false. |
+| `POST /v1/orders/{id}/cancel` | Send `{"quote":"CURRENT_QUOTE_ID"}` to discard a pending quote (200). A stale quote or other order state conflicts (409). This cannot cancel a submitted purchase. |
 | `POST /v1/orders/{id}/confirm` | Sends `{"quote":"<id>"}` with the current quote ID. Moves a pending order to `queued` in live mode (202). A missing or different quote ID conflicts (409). An expired order conflicts (409). Other non-pending orders return the current record (200). Disabled mode returns 403. |
 | `GET /v1/orders` | Returns `{"orders":[...]}` for this card, newest first. |
 | `GET /v1/orders/{id}` | Returns one order. Unknown ID and other cards' orders both return 404. |
@@ -163,7 +164,7 @@ curl -sS -H "Authorization: Bearer $TOKEN" "$base/events?after=0"
 
 ### Discover and choose a product
 
-Call `GET /v1/capabilities` with the member token before showing checkout controls. The response gives `live`, `product_options`, `currency`, `max_lines`, `max_quantity`, `max_address_bytes` and `quote_lifetime_seconds`. A configured catalog can still be busy (503). An unverifiable product or selection returns 422.
+Call `GET /v1/capabilities` with the member token before showing checkout controls. The response gives `live`, `card_last_four`, `product_options`, `currency`, `max_lines`, `max_quantity`, `max_address_bytes` and `quote_lifetime_seconds`. A configured catalog can still be busy (503). An unverifiable product or selection returns 422.
 
 1. Send `{"asin":"B012345678"}` to `POST /v1/products/options`. Use the exact ten-character uppercase ASIN. Discovery uses a separate signed-out profile.
 2. Choose an entry in `variants`, keyed by ASIN. Send that ASIN and its full map as `variant` to check the selected product, as in [shirts.json](examples/shirts.json). Recheck each variant for availability and price. When present, `quantities` lists enabled numeric choices within the service limit on the product page. Checkout verifies the requested quantity.

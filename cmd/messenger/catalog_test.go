@@ -14,6 +14,10 @@ func (f catalogTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	return f(req)
 }
 
+func catalogReply(ctx context.Context, client *http.Client, token, text string) string {
+	return (&conversation{client: client, token: token}).handle(ctx, text, "test")
+}
+
 func TestCatalogReply(t *testing.T) {
 	calls := 0
 	client := newCatalogClient(catalogTransport(func(req *http.Request) (*http.Response, error) {
@@ -28,10 +32,10 @@ func TestCatalogReply(t *testing.T) {
 		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(
 			`{"asin":"B012345678","title":"Hat","price":"$15","delivery":"private"}`))}, nil
 	}))
-	if reply(t.Context(), "", " PING ") != "pong" || reply(t.Context(), "", "help") == "" {
+	if catalogReply(t.Context(), client, "", " PING ") != "pong" || catalogReply(t.Context(), client, "", "help") == "" {
 		t.Fatal("local commands failed")
 	}
-	for _, text := range []string{"hello", "1234567890", "B012345678", "confirm", "buy B012345678", "https://amazon.ca.evil.example/dp/B012345678",
+	for _, text := range []string{"hello", "1234567890", "B012345678", "https://amazon.ca.evil.example/dp/B012345678",
 		"https://amazon.ca@evil.example/dp/B012345678", "https://amazon.ca/dp/B0123456789", "http://127.0.0.1:8787/v1/orders"} {
 		if got := catalogReply(t.Context(), client, "member", text); got != "" {
 			t.Errorf("unexpected reply for %q", text)
@@ -43,7 +47,7 @@ func TestCatalogReply(t *testing.T) {
 	inputs := []string{"asin B012345678", "https://amazon.ca/dp/B012345678", "https://www.amazon.ca/hat/dp/b012345678/ref=abc?tag=private",
 		"https://amazon.ca/gp/product/B012345678?tag=private", "https://amazon.ca/gp/aw/d/B012345678"}
 	for _, text := range inputs {
-		if got := catalogReply(t.Context(), client, "member", text); got != "Hat\n$15" {
+		if got := catalogReply(t.Context(), client, "member", text); !strings.HasPrefix(got, "Hat\n$15\nB012345678") {
 			t.Errorf("unexpected result for %q", text)
 		}
 	}
@@ -86,7 +90,7 @@ func TestMissingPriceAndUnavailableService(t *testing.T) {
 	}))
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	if got := catalogReply(ctx, client, "member", "asin B012345678"); got != "Hat\nPrice unavailable" {
+	if got := catalogReply(ctx, client, "member", "asin B012345678"); !strings.HasPrefix(got, "Hat\nPrice unavailable\n") {
 		t.Error("missing price")
 	}
 	cancel()

@@ -1356,3 +1356,28 @@ func (s revisedShop) Quote(_ context.Context, pair amazon.Pair, lines []amazon.L
 	amount := 1500
 	return amazon.Quote{TotalCents: amount, Items: []amazon.CheckoutItem{{ASIN: lines[0].ASIN, Quantity: 2, Title: "Hat"}}, Breakdown: []amazon.Charge{{Label: "Items:", AmountCents: &amount}}}, nil
 }
+
+func TestCancelPendingQuote(t *testing.T) {
+	s := start(t, filepath.Join(t.TempDir(), "db"), family, &shop{}, true)
+	id := create(t, s, "cancel")
+	path := apiOrders + "/" + id + "/cancel"
+	request(t, s, family[0], "POST", path, "", "{}", 400)
+	q := quoted(t, s, id)
+	body := `{"quote":"` + q + `"}`
+	request(t, s, family[1], "POST", path, "", body, 404)
+	request(t, s, family[0], "POST", path, "", `{"quote":"old"}`, 409)
+	got := parse[order](t, request(t, s, family[0], "POST", path, "", body, 200))
+	if got.Status != cancelled || parse[order](t, confirm(t, s, family[0], id, q, 200)).Status != cancelled {
+		t.Fatal("cancelled order could be confirmed")
+	}
+	id = create(t, s, "confirmed")
+	q = quoted(t, s, id)
+	confirm(t, s, family[0], id, q, 202)
+	request(t, s, family[0], "POST", apiOrders+"/"+id+"/cancel", "", `{"quote":"`+q+`"}`, 409)
+	for i, m := range family {
+		caps := parse[map[string]any](t, request(t, s, m, "GET", "/v1/capabilities", "", "", 200))
+		if caps["card_last_four"] != []string{"1234", "5678", "9012"}[i] {
+			t.Fatal("wrong card hint")
+		}
+	}
+}
