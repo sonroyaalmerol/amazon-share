@@ -19,10 +19,14 @@ type shoppingIntent struct {
 // outcomes are results only the app may report.
 var outcomes = regexp.MustCompile(`(?i)\b(?:bought|purchased|ordered|paid|charged|confirmed|cancell?ed|shipped|delivered|refunded|na-?order|na-?deliver|na-?cancel|nabili|binili|napalit|gipalit|nabayaran|nabayran)\b`)
 
+// stiff matches punctuation nobody uses in a chat.
+var stiff = regexp.MustCompile(`\s*(?:[—–―;]|\s--?\s|--)[\s—–―;-]*`)
+
 // remark returns the model's own words when they are short and free of facts,
 // or nothing. Anything a member could act on must come from the app.
 func remark(say string) string {
-	say = strings.Join(strings.Fields(say), " ")
+	say = stiff.ReplaceAllString(strings.Join(strings.Fields(say), " "), ", ")
+	say = strings.Trim(say, ", ")
 	if utf8.RuneCountInString(say) > 200 || strings.ContainsAny(say, "$/@") || strings.Contains(strings.ToLower(say), "www.") ||
 		strings.ContainsFunc(say, func(r rune) bool { return unicode.IsDigit(r) || unicode.IsControl(r) }) || outcomes.MatchString(say) {
 		return ""

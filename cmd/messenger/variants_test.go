@@ -41,6 +41,18 @@ func TestWordingsKeepMeaning(t *testing.T) {
 	}
 }
 
+func TestWordingsReadLikeTexts(t *testing.T) {
+	for s := range translations {
+		for _, l := range []language{english, tagalog, cebuano} {
+			for _, w := range l.wordings(s) {
+				if strings.ContainsAny(w, "—–―;") {
+					t.Errorf("stiff punctuation in %q", w)
+				}
+			}
+		}
+	}
+}
+
 func TestWordingsDoNotRepeat(t *testing.T) {
 	pick := freshChoice()
 	seen := map[int]bool{}
@@ -61,6 +73,9 @@ func TestRemark(t *testing.T) {
 	for say, want := range map[string]string{
 		"  Ooh, good\ntaste! ":      "Ooh, good taste!",
 		"Sige, tingnan natin 🐾":     "Sige, tingnan natin 🐾",
+		"Ooh — good pick; love it":  "Ooh, good pick, love it",
+		"Sige–tara na -- dali!":     "Sige, tara na, dali!",
+		"Chat-chat lang ta —":       "Chat-chat lang ta",
 		"It's only $5":              "",
 		"Arriving on the 3rd":       "",
 		"See https://example.org":   "",
