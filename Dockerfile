@@ -16,6 +16,7 @@ ADD --checksum=sha256:dcf51fa04cc1ee9b5339b680448c8ef96109247b023e905101c9f5c322
 RUN mkdir /opt/hexium && tar --no-same-owner -xzf /tmp/hexium.tar.gz --strip-components=1 -C /opt/hexium
 
 FROM debian:trixie-slim AS runtime
+LABEL org.opencontainers.image.source="https://github.com/sonroyaalmerol/amazon-share"
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates fonts-liberation fonts-noto-color-emoji libasound2t64 \
     libatk-bridge2.0-0t64 libcups2t64 libgbm1 libgtk-3-0t64 libnss3 \

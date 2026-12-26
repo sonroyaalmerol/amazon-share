@@ -58,7 +58,9 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
       - name: Publish commit tags
-        run: docker compose push api login
+        run: |
+          docker push "${IMAGE_PREFIX}amazon-share:$IMAGE_TAG"
+          docker push "${IMAGE_PREFIX}amazon-share-login:$IMAGE_TAG"
       - name: Update latest for the current main commit
         env:
           GH_TOKEN: ${{ github.token }}
@@ -70,5 +72,5 @@ jobs:
           fi
           for name in amazon-share amazon-share-login; do
             docker tag "$IMAGE_PREFIX$name:$IMAGE_TAG" "$IMAGE_PREFIX$name:latest"
+            docker push "$IMAGE_PREFIX$name:latest"
           done
-          IMAGE_TAG=latest docker compose push api login
