@@ -64,7 +64,7 @@ func TestAgentFallbackAndOptIn(t *testing.T) {
 	if ask("please add two") != "" || !strings.Contains(ask("chat on"), "OpenCode Go") {
 		t.Fatal("opt-in failed")
 	}
-	for _, input := range []string{"address\nprivate", "confirm\tprivate", "ask set\n1 private", "ask\nconfirm private", "ask\taddress private", "delivery default", "cart", "help", "ping"} {
+	for _, input := range []string{"address\nprivate", "confirm\tprivate", "ask set\n1 private", "ask\nconfirm private", "ask\taddress private", "address: private", "Confirm, private", "ask \"set 1 private\"", "delivery default", "cart", "help", "ping"} {
 		ask(input)
 	}
 	if primary != 0 || secondary != 0 {
@@ -89,6 +89,24 @@ func TestAgentFallbackAndOptIn(t *testing.T) {
 	chat.token = ""
 	if ask("ask show orders") != "" || secondary != 2 {
 		t.Fatal("trial used agent")
+	}
+}
+
+func TestAgentAnswersStatusQuestions(t *testing.T) {
+	calls := 0
+	a := newShoppingAgent("primary", "")
+	a.client.Transport = catalogTransport(func(*http.Request) (*http.Response, error) {
+		calls++
+		return toolReply(toolCall("amazon_share", `{"action":"status","argument":""}`)), nil
+	})
+	chat := conversation{agent: a, token: "member", chatUntil: time.Now().Add(time.Minute)}
+	if got := chat.handle(t.Context(), "status sa akong order?", "id"); calls != 1 || !strings.Contains(got, "status ID") || chat.lang != cebuano {
+		t.Fatalf("%d calls returned %q", calls, got)
+	}
+	for _, text := range []string{"status", "status abc123", "track abc-123"} {
+		if conversational(text) {
+			t.Errorf("%q treated as a question", text)
+		}
 	}
 }
 

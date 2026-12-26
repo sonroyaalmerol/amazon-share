@@ -35,7 +35,7 @@ func TestCatalogReply(t *testing.T) {
 	if catalogReply(t.Context(), client, "", " PING ") != "pong" || catalogReply(t.Context(), client, "", "help") == "" {
 		t.Fatal("local commands failed")
 	}
-	for _, text := range []string{"hello", "1234567890", "B012345678", "https://amazon.ca.evil.example/dp/B012345678",
+	for _, text := range []string{"1234567890", "B012345678", "https://amazon.ca.evil.example/dp/B012345678",
 		"https://amazon.ca@evil.example/dp/B012345678", "https://amazon.ca/dp/B0123456789", "http://127.0.0.1:8787/v1/orders"} {
 		if got := catalogReply(t.Context(), client, "member", text); got != "" {
 			t.Errorf("unexpected reply for %q", text)

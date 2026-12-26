@@ -21,6 +21,7 @@ type orderEvent struct {
 
 func initTracking(db *sql.DB) error {
 	_, err := db.Exec(`
+        CREATE TABLE IF NOT EXISTS languages (member BLOB PRIMARY KEY, language TEXT NOT NULL, fixed INTEGER NOT NULL);
         CREATE TABLE IF NOT EXISTS watches (
             member BLOB NOT NULL,
             order_id TEXT NOT NULL,
@@ -61,7 +62,7 @@ func orderNotifications(chats map[string]*conversation, send func(context.Contex
 			return nil
 		}
 		review := chat.status(ctx, event.Order.ID)
-		if review == unavailable {
+		if review == chat.lang.text(unavailable) {
 			return errors.New("quote unavailable")
 		}
 		if err := send(ctx, sender, review); err != nil {
@@ -93,9 +94,10 @@ func pollTracking(ctx context.Context, db *sql.DB, client *http.Client, members 
 func pollMember(ctx context.Context, db *sql.DB, client *http.Client, sender, token string, send notifyMember) error {
 	member := trackingMember(sender, token)
 	var cursor int64
+	var lang language
 	err := db.QueryRowContext(ctx, `
-        SELECT COALESCE((SELECT cursor FROM cursors WHERE member = ?), 0)
-        WHERE EXISTS (SELECT 1 FROM watches WHERE member = ?)`, member, member).Scan(&cursor)
+        SELECT COALESCE((SELECT cursor FROM cursors WHERE member = ?), 0), COALESCE((SELECT language FROM languages WHERE member = ?), '')
+        WHERE EXISTS (SELECT 1 FROM watches WHERE member = ?)`, member, member, member).Scan(&cursor, &lang)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil
 	}
@@ -119,7 +121,7 @@ func pollMember(ctx context.Context, db *sql.DB, client *http.Client, sender, to
 		if err := db.QueryRowContext(ctx, "SELECT EXISTS (SELECT 1 FROM watches WHERE member = ? AND order_id = ?)", member, event.Order.ID).Scan(&watched); err != nil {
 			return err
 		}
-		text, terminal := event.notification()
+		text, terminal := event.notification(lang)
 		if watched && text != "" {
 			if err := send(ctx, sender, event, text); err != nil {
 				return err
@@ -139,19 +141,19 @@ func pollMember(ctx context.Context, db *sql.DB, client *http.Client, sender, to
 	return nil
 }
 
-func (e orderEvent) notification() (string, bool) {
+func (e orderEvent) notification(lang language) (string, bool) {
 	o := e.Order
-	header := "Order " + o.ID
+	header := lang.text("Order ") + o.ID
 	terminal := false
 	switch o.Status {
 	case "pending":
-		return header + " is ready. Send status " + o.ID + " to review your quote.", false
+		return header + lang.text(" is ready. Send status ") + o.ID + lang.text(" to review your quote."), false
 	case "review":
-		return header + " needs manual review. Ask the account owner to check Amazon before ordering again.", false
+		return header + lang.text(" needs manual review. Ask the account owner to check Amazon before ordering again."), false
 	case "failed":
-		return header + " failed. Check the shared cart before trying again.", true
+		return header + lang.text(" failed. Check the shared cart before trying again."), true
 	case "expired":
-		return header + " expired.", true
+		return header + lang.text(" expired."), true
 	case "delivered", "partially_delivered", "cancelled":
 		terminal = true
 	case "ordered", "arriving", "shipped", "out_for_delivery", "delayed":
@@ -159,9 +161,9 @@ func (e orderEvent) notification() (string, bool) {
 		return "", false
 	}
 	var b strings.Builder
-	fmt.Fprintf(&b, "%s • %s", header, strings.ReplaceAll(o.Status, "_", " "))
+	fmt.Fprintf(&b, "%s • %s", header, lang.status(o.Status))
 	for i, shipment := range o.Tracking {
-		fmt.Fprintf(&b, "\nShipment %d • %s", i+1, strings.ReplaceAll(shipment.Status, "_", " "))
+		fmt.Fprintf(&b, lang.text("\nShipment %d • %s"), i+1, lang.status(shipment.Status))
 		if shipment.Timing != "" {
 			fmt.Fprintf(&b, " • %s", strings.Join(strings.Fields(shipment.Timing), " "))
 		}

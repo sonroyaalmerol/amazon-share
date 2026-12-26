@@ -2,7 +2,7 @@
 
 This experimental Linux client uses [mautrix-meta](https://github.com/mautrix/meta) and whatsmeow directly. It opens outbound connections and registers a Messenger device on first use. You don't need a Page, webhook or Matrix server. Meta may restrict the account or change the protocol. Live compatibility is unverified.
 
-The allowlist controls replies. Signing in gives the client access to the account's inbox, including messages from other people. The client can still acknowledge delivery. Use an account whose inbox you are comfortable exposing to this host. The bot does not log chat text or maintain a transcript. Protect the private directory and its backups. It contains plaintext session cookies, any configured Amazon tokens and SQLite databases with device keys, protocol state, order subscriptions and event cursors.
+The allowlist controls replies. Signing in gives the client access to the account's inbox, including messages from other people. The client can still acknowledge delivery. Use an account whose inbox you are comfortable exposing to this host. The bot does not log chat text or maintain a transcript. Protect the private directory and its backups. It contains plaintext session cookies, any configured Amazon tokens and SQLite databases with device keys, protocol state, order subscriptions, event cursors and reply languages.
 
 ## Start with no Amazon credentials
 
@@ -41,7 +41,7 @@ Follow [remote sign-in](../../README.md#remote-sign-in) for Facebook in another 
 
 The login service saves the session to `session.json` with mode 0600. The client checks every two seconds for a replacement. If the connection fails permanently, sign in again. Existing configurations with a `cookies` field still work when no session file exists at startup. Remove that field after migration so a restart cannot restore an old session.
 
-Only new encrypted direct messages qualify. The bot skips earlier messages, ignores its own messages and suppresses the last 128 accepted message IDs in memory. A full queue drops new requests. Use Ctrl+C to stop the native client or run `docker compose stop messenger`. Restart the client after editing the allowlist. Keep the same private directory for the same account. To revoke access, stop the bot and revoke the session and device in Facebook and Messenger settings.
+Only new encrypted direct messages qualify. The bot shows a typing indicator while processing longer requests. It skips earlier messages, ignores its own messages and suppresses the last 128 accepted message IDs in memory. A full queue drops new requests. Use Ctrl+C to stop the native client or run `docker compose stop messenger`. Restart the client after editing the allowlist. Keep the same private directory for the same account. To revoke access, stop the bot and revoke the session and device in Facebook and Messenger settings.
 
 ## Shop in a private chat
 
@@ -51,7 +51,7 @@ Run the matching [Amazon Share API](../../README.md#configure-members) on `127.0
 
 Send one command per message. Use `help` for a summary.
 
-1. Send a full Amazon.ca product link or `asin B012345678` with a real ten-character ASIN. Short links are ignored. Use `variants` and `variant 2` to select an option. Send `product` to see the current selection. For customization, review the linked terms before sending `accept terms`. Use `options 1` and `set 1 Royal Blue` with the field number and exact value. Complete fields in order. Changing a field clears later answers.
+1. Send an Amazon.ca product link, an `a.co` or `amzn.to` short link, or `asin B012345678` with a real ten-character ASIN. Short links that point to Amazon.ca or Amazon.com use the Canadian offer for the same ASIN. If a link fails, send the full Amazon.ca link or ASIN. Use `variants` and `variant 2` to select an option. Send `product` to see the current selection. For customization, review the linked terms before sending `accept terms`. Use `options 1` and `set 1 Royal Blue` with the field number and exact value. Complete fields in order. Changing a field clears later answers.
 2. Send `add` for one unit or `add 2` for two. Repeat with more links for up to ten distinct products. Use `buy 2` to start a single-product cart when empty. It still requires checkout and confirmation. Send `cart` to see line numbers, `qty 1 3` to set line 1 to three units, or `remove 1` to remove it.
 3. Send `address` followed by the complete saved Amazon address label, including recipient and unit. You can also send `addresses` and then `address 1` to reuse a label from your Amazon Share history. Check that the address is still saved. The client cannot browse the Amazon address book or add an address.
 4. Send `checkout`. Wait for the quote or send `status`. Check the items, address, assigned card, shipping, total in CAD and expiry. For shipment 1, option 2, send `delivery 1 2`. Use `delivery default` to restore Amazon's defaults. To change items or address send `edit`, make changes and send `checkout` again. Each update requires a fresh review.
@@ -61,6 +61,12 @@ Send one command per message. Use `help` for a summary.
 Local carts and review codes reset when the client restarts or reloads a session. Resume a submitted quote with `orders` and `status ID`. For a lost quote response in the same chat, repeat `checkout` without changing the cart to reuse the request key.
 
 Messenger checks for updates every ten seconds while connected. The API checks active shipments roughly every 15 minutes. Messenger saves subscriptions and cursors in `tracking.db` for each sender and token. A restart during delivery can repeat a notice. Rotating a token resets automatic subscriptions for that sender. Order history remains available through the replacement token for the same card.
+
+## Languages
+
+The bot introduces itself as Rem and replies in English, Tagalog or Cebuano. It follows the language of each sender's messages, including mixed ones, and keeps the last choice through short commands, order updates and restarts. Detection uses a local word list. A shared link with English text or a single English word does not switch an established Tagalog or Cebuano chat.
+
+Send `language Tagalog`, `language Cebuano` or `language English` to fix the reply language and `language auto` to follow messages again. Commands, product names, addresses, prices and confirmation codes stay the same in every language.
 
 ## Optional shopping chat
 

@@ -210,16 +210,21 @@ func listen(ctx context.Context, client *whatsmeow.Client, cfg config, report fu
 			chat := chats[req.to.User]
 			if chat == nil {
 				chat = &conversation{agent: agent, client: catalogClient, db: tracking, sender: req.to.User, token: req.token}
+				if err := chat.loadLanguage(ctx); err != nil {
+					return errors.New("cannot load Messenger language")
+				}
 				chats[req.to.User] = chat
 			}
-			answer := chat.handle(ctx, req.text, req.id)
-			if answer == "" {
-				continue
-			}
-			if send(ctx, req.to.User, answer) != nil {
-				chat.reviewed = nil
-				fmt.Fprintln(os.Stderr, "Messenger reply failed.")
-			}
+			withTyping(ctx, client, req.to, func() {
+				answer := chat.handle(ctx, req.text, req.id)
+				if answer == "" {
+					return
+				}
+				if send(ctx, req.to.User, answer) != nil {
+					chat.reviewed = nil
+					fmt.Fprintln(os.Stderr, "Messenger reply failed.")
+				}
+			})
 		}
 	}
 }

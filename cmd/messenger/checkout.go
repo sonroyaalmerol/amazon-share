@@ -63,6 +63,8 @@ type capabilities struct {
 	Currency string
 }
 type conversation struct {
+	lang          language
+	fixed         bool
 	agent         *shoppingAgent
 	chatUntil     time.Time
 	chatSession   string
@@ -81,7 +83,7 @@ type conversation struct {
 	live          bool
 }
 
-const help = `Send an Amazon.ca link or asin B012345678. Use variants or product to see options.
+const help = `Send an Amazon.ca, a.co or amzn.to link or asin B012345678. Use variants or product to see options.
 add 2 · add two units
 buy · start a single-item cart
 cart · review items
@@ -102,8 +104,14 @@ var orderID = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,128}$`)
 func (c *conversation) handle(ctx context.Context, text, messageID string) string {
 	text = strings.TrimSpace(text)
 	if c.token != "" {
-		if strings.EqualFold(text, "help") && c.agent != nil {
-			return help + "\nOptional shopping chat · ask QUESTION or chat on for 15 minutes. Ollama Cloud or OpenCode Go receives free-form questions and cart counts. Keep personal details out of questions."
+		if reply := c.chooseLanguage(ctx, text); reply != "" {
+			return reply
+		}
+		if greeting(text) {
+			return c.lang.intro() + "\n" + c.guide()
+		}
+		if reply, ok := c.sharedProduct(ctx, text); ok {
+			return reply
 		}
 		if time.Now().Before(c.chatUntil) && conversational(text) {
 			return c.chat(ctx, text)
@@ -124,6 +132,8 @@ func conversational(text string) bool {
 	switch cmd {
 	case "add", "remove", "buy", "variant", "variants", "options", "qty", "orders", "addresses", "delivery", "cart", "product":
 		return strings.ContainsAny(arg, "abcdefghijklmnopqrstuvwxyz")
+	case "status", "track":
+		return !orderID.MatchString(strings.TrimSpace(arg))
 	}
 	return false
 }
@@ -137,12 +147,16 @@ func (c *conversation) direct(ctx context.Context, text, messageID string) strin
 	}
 	if c.token == "" {
 		if cmd == "help" {
-			return "Send ping to test the connection. Shopping is disabled."
+			return c.lang.text("Send ping to test the connection. Shopping is disabled.")
 		}
 		return ""
 	}
 	if cmd == "help" {
-		return help
+		msg := c.lang.intro() + "\n\n" + c.lang.text(help) + "\n" + languageHelp
+		if c.agent != nil {
+			msg += c.lang.text("\nOptional shopping chat · ask QUESTION or chat on for 15 minutes. Ollama Cloud or OpenCode Go receives free-form questions and cart counts. Keep personal details out of questions.")
+		}
+		return msg
 	}
 	if reply, ok := c.product.handle(ctx, c.client, c.token, text); ok {
 		return reply
@@ -158,12 +172,12 @@ func (c *conversation) direct(ctx context.Context, text, messageID string) strin
 		return c.cart()
 	case "checkout":
 		if arg != "" {
-			return "Send checkout by itself to request a quote."
+			return c.lang.text("Send checkout by itself to request a quote.")
 		}
 		return c.checkout(ctx, messageID)
 	case "add", "buy", "remove", "qty", "address":
 		if c.active != "" && c.editing == "" {
-			return "Send status to check your order. Use edit to change a pending quote."
+			return c.lang.text("Send status to check your order. Use edit to change a pending quote.")
 		}
 		return c.change(cmd, arg)
 	}
@@ -178,16 +192,16 @@ func (c *conversation) change(cmd, arg string) string {
 		if n > 0 && n <= len(c.addresses) {
 			arg = c.addresses[n-1]
 		} else if _, err := strconv.Atoi(arg); err == nil {
-			return "Send addresses first and choose a listed number."
+			return c.lang.text("Send addresses first and choose a listed number.")
 		}
 		label := strings.Join(strings.Fields(arg), " ")
 		if label == "" || len(label) > 512 {
-			return "Send address followed by the complete saved label including recipient and unit (up to 512 bytes)."
+			return c.lang.text("Send address followed by the complete saved label including recipient and unit (up to 512 bytes).")
 		}
 		c.draft.Address = label
 	case "add", "buy":
 		if cmd == "buy" && len(items) > 0 {
-			return "Your cart already has items. Send add to include this product or cart to review."
+			return c.lang.text("Your cart already has items. Send add to include this product or cart to review.")
 		}
 		if arg == "" {
 			n = 1
@@ -197,11 +211,11 @@ func (c *conversation) change(cmd, arg string) string {
 		}
 		for i, l := range items {
 			if l.ASIN == c.product.Item.ASIN {
-				return fmt.Sprintf("Already in cart. Send qty %d N to change quantity or remove %d to replace it.", i+1, i+1)
+				return fmt.Sprintf(c.lang.text("Already in cart. Send qty %d N to change quantity or remove %d to replace it."), i+1, i+1)
 			}
 		}
 		if len(items) >= 10 {
-			return "Your cart already has 10 products."
+			return c.lang.text("Your cart already has 10 products.")
 		}
 		if c.titles == nil {
 			c.titles = map[string]string{}
@@ -212,18 +226,18 @@ func (c *conversation) change(cmd, arg string) string {
 		index, count, _ := strings.Cut(arg, " ")
 		i, _ := strconv.Atoi(index)
 		if i < 1 || i > len(items) {
-			return "Send cart to see line numbers."
+			return c.lang.text("Send cart to see line numbers.")
 		}
 		if cmd == "remove" {
 			if count != "" {
-				return "Send remove followed by one line number."
+				return c.lang.text("Send remove followed by one line number.")
 			}
 			delete(c.titles, items[i-1].ASIN)
 			c.draft.Items = slices.Delete(items, i-1, i)
 		} else {
 			q, _ := strconv.Atoi(count)
 			if q < 1 || q > 10 {
-				return "Send qty LINE QUANTITY with a quantity from 1 to 10."
+				return c.lang.text("Send qty LINE QUANTITY with a quantity from 1 to 10.")
 			}
 			items[i-1].Quantity = q
 		}
@@ -234,22 +248,22 @@ func (c *conversation) change(cmd, arg string) string {
 
 func (c *conversation) cart() string {
 	if c.active != "" && c.editing == "" {
-		return "Send status to review order " + c.active + "."
+		return c.lang.text("Send status to review order ") + c.active + "."
 	}
 	var b strings.Builder
 	for i, l := range c.draft.Items {
 		fmt.Fprintf(&b, "%d. %s\n", i+1, l.describe(c.titles[l.ASIN]))
 	}
 	if c.draft.Address != "" {
-		fmt.Fprintln(&b, "Ship to", c.draft.Address)
+		fmt.Fprintln(&b, c.lang.text("Ship to"), c.draft.Address)
 	}
 	switch {
 	case len(c.draft.Items) == 0:
-		b.WriteString("Your cart is empty. Choose a product and send add.")
+		b.WriteString(c.lang.text("Your cart is empty. Choose a product and send add."))
 	case c.draft.Address == "":
-		b.WriteString("Send addresses or address followed by the complete saved Amazon address, including recipient and unit.")
+		b.WriteString(c.lang.text("Send addresses or address followed by the complete saved Amazon address, including recipient and unit."))
 	default:
-		b.WriteString("Send checkout for a quote. This changes the shared Amazon cart. No purchase until you confirm.")
+		b.WriteString(c.lang.text("Send checkout for a quote. This changes the shared Amazon cart. No purchase until you confirm."))
 	}
 	return b.String()
 }
@@ -267,7 +281,7 @@ func (l line) describe(title string) string {
 func (c *conversation) history(ctx context.Context, cmd, arg string) string {
 	var list struct{ Orders []order }
 	if api(ctx, c.client, c.token, "/orders", "", nil, &list) != nil {
-		return unavailable
+		return c.lang.text(unavailable)
 	}
 	var lines []string
 	if cmd == "addresses" {
@@ -280,30 +294,30 @@ func (c *conversation) history(ctx context.Context, cmd, arg string) string {
 				lines = append(lines, fmt.Sprintf("%d. %s", len(c.addresses), o.Address))
 			}
 		} else {
-			lines = append(lines, o.ID+" · "+strings.ReplaceAll(o.Status, "_", " "))
+			lines = append(lines, o.ID+" · "+c.lang.status(o.Status))
 		}
 	}
 	if len(lines) == 0 {
 		if cmd == "addresses" {
-			return "No previous labels. Send address followed by the full saved Amazon address, including recipient and unit."
+			return c.lang.text("No previous labels. Send address followed by the full saved Amazon address, including recipient and unit.")
 		}
-		return "No orders yet."
+		return c.lang.text("No orders yet.")
 	}
 	page := 1
 	if arg != "" {
 		page, _ = strconv.Atoi(arg)
 	}
 	if page < 1 || page > (len(lines)+9)/10 {
-		return "That page isn't available."
+		return c.lang.text("That page isn't available.")
 	}
 	out := strings.Join(lines[(page-1)*10:min(page*10, len(lines))], "\n")
 	if page*10 < len(lines) {
-		out += fmt.Sprintf("\nFor more send %s %d.", cmd, page+1)
+		out += fmt.Sprintf(c.lang.text("\nFor more send %s %d."), cmd, page+1)
 	}
 	if cmd == "addresses" {
-		return out + "\nSend address N to reuse a previous label. Check it is still saved on Amazon."
+		return out + c.lang.text("\nSend address N to reuse a previous label. Check it is still saved on Amazon.")
 	}
-	return out + "\nSend status ID to check an order."
+	return out + c.lang.text("\nSend status ID to check an order.")
 }
 
 const unavailable = "I couldn't reach Amazon Share. Try again later."
@@ -322,7 +336,7 @@ func (c *conversation) checkout(ctx context.Context, messageID string) string {
 		return c.cart()
 	}
 	if _, ok := c.capabilities(ctx); !ok {
-		return unavailable
+		return c.lang.text(unavailable)
 	}
 	path := "/orders"
 	var body any = c.draft
@@ -339,22 +353,22 @@ func (c *conversation) checkout(ctx context.Context, messageID string) string {
 	err := api(ctx, c.client, c.token, path, c.key, body, &o)
 	switch err {
 	case httpError(400), httpError(413):
-		return "Check your cart, address and customization length. The order was rejected."
+		return c.lang.text("Check your cart, address and customization length. The order was rejected.")
 	case httpError(409):
-		return "The order changed. Send orders and check its status before trying again."
+		return c.lang.text("The order changed. Send orders and check its status before trying again.")
 	}
 	if err != nil || o.Status == "" || !orderID.MatchString(o.ID) || c.editing != "" && o.ID != c.active {
 		if c.editing != "" {
-			return "Update uncertain. Send status to reload your order."
+			return c.lang.text("Update uncertain. Send status to reload your order.")
 		}
-		return "Quote request uncertain. Send checkout again to retry this cart safely."
+		return c.lang.text("Quote request uncertain. Send checkout again to retry this cart safely.")
 	}
 	c.active = o.ID
 	c.last = o.ID
 	c.clearDraft()
-	msg := "Order " + o.ID + " · " + o.Status + ". Send status to check it."
+	msg := c.lang.text("Order ") + o.ID + " · " + c.lang.status(o.Status) + c.lang.text(". Send status to check it.")
 	if err := watchOrder(ctx, c.db, c.sender, c.token, o.ID); err != nil {
-		msg += " Automatic updates unavailable."
+		msg += c.lang.text(" Automatic updates unavailable.")
 	}
 	return msg
 }

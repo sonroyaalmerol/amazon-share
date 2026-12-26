@@ -41,6 +41,7 @@ type productField struct {
 }
 
 type productSelection struct {
+	lang    language
 	Item    item
 	Product product
 }
@@ -51,13 +52,13 @@ func (s productSelection) unavailable() string {
 	p := s.Product
 	switch {
 	case s.Item.ASIN == "":
-		return needProduct
+		return s.lang.text(needProduct)
 	case p.Unsupported != "":
-		return "This selection is unavailable. Amazon reports " + p.Unsupported + "."
+		return s.lang.text("This selection is unavailable. Amazon reports ") + p.Unsupported + "."
 	case p.Customizable && !s.Item.AcceptTerms:
-		return "Review the customization terms at https://www.amazon.ca/dp/" + p.ASIN + " and send accept terms if you agree."
+		return s.lang.text("Review the customization terms at https://www.amazon.ca/dp/") + p.ASIN + s.lang.text(" and send accept terms if you agree.")
 	case !p.Ready:
-		return "This selection isn't ready to add. Send product to review your options."
+		return s.lang.text("This selection isn't ready to add. Send product to review your options.")
 	}
 	return ""
 }
@@ -67,10 +68,10 @@ func (s productSelection) check(quantity int) string {
 		return problem
 	}
 	if quantity < 1 || quantity > 10 {
-		return "Choose a quantity from 1 to 10."
+		return s.lang.text("Choose a quantity from 1 to 10.")
 	}
 	if allowed := s.Product.Quantities; len(allowed) != 0 && !slices.Contains(allowed, quantity) {
-		return fmt.Sprintf("Choose an available quantity from %v.", allowed)
+		return fmt.Sprintf(s.lang.text("Choose an available quantity from %v."), allowed)
 	}
 	return ""
 }
@@ -87,52 +88,56 @@ func variantLabel(values map[string]string) string {
 func (s productSelection) summary() string {
 	p := s.Product
 	if p.ASIN == "" {
-		return needProduct
+		return s.lang.text(needProduct)
 	}
-	lines := []string{p.Title, p.Price, p.ASIN}
+	price := p.Price
+	if price == "" {
+		price = s.lang.text("Price unavailable")
+	}
+	lines := []string{p.Title, price, p.ASIN}
 	if len(s.Item.Variant) > 0 {
 		lines = append(lines, variantLabel(s.Item.Variant))
 	}
 	if len(p.Variants) > 0 {
-		lines = append(lines, "Send variants to see the available choices.")
+		lines = append(lines, s.lang.text("Send variants to see the available choices."))
 	}
 	for i, f := range p.Fields {
 		line := fmt.Sprintf("%d. %s", i+1, f.Label)
 		if f.Required {
-			line += " (required)"
+			line += s.lang.text(" (required)")
 		}
 		if f.MaxLength > 0 {
-			line += fmt.Sprintf(" (max %d)", f.MaxLength)
+			line += fmt.Sprintf(s.lang.text(" (max %d)"), f.MaxLength)
 		}
 		if value, ok := s.Item.Customization[f.Label]; ok {
 			line += " = " + value
 		} else if f.Selected != "" {
-			line += " (suggested " + f.Selected + ")"
+			line += s.lang.text(" (suggested ") + f.Selected + ")"
 		}
 		lines = append(lines, line)
 	}
 	if len(p.Fields) > 0 {
-		lines = append(lines, "Send options N to see choices for field N. Send set N value in order, including defaults. Editing a field clears later answers.")
+		lines = append(lines, s.lang.text("Send options N to see choices for field N. Send set N value in order, including defaults. Editing a field clears later answers."))
 	}
 	if len(p.Quantities) > 0 {
-		lines = append(lines, fmt.Sprintf("Quantities %v", p.Quantities))
+		lines = append(lines, fmt.Sprintf(s.lang.text("Quantities %v"), p.Quantities))
 	}
 	if problem := s.unavailable(); problem != "" {
 		lines = append(lines, problem)
 	} else {
-		lines = append(lines, "Send add N to add to your cart or buy N to start a single-item cart. N is the quantity.")
+		lines = append(lines, s.lang.text("Send add N to add to your cart or buy N to start a single-item cart. N is the quantity."))
 	}
 	return strings.Join(lines, "\n")
 }
 
-func productPage(values []string, page, command string, variants map[string]map[string]string) string {
+func (s productSelection) productPage(values []string, page, command string, variants map[string]map[string]string) string {
 	const size = 8
 	n := 1
 	if page != "" {
 		n, _ = strconv.Atoi(page)
 	}
 	if n < 1 || n > (len(values)+size-1)/size {
-		return "That page isn't available."
+		return s.lang.text("That page isn't available.")
 	}
 	var lines []string
 	for i := (n - 1) * size; i < min(n*size, len(values)); i++ {
@@ -143,7 +148,7 @@ func productPage(values []string, page, command string, variants map[string]map[
 		lines = append(lines, fmt.Sprintf("%d. %s", i+1, label))
 	}
 	if n*size < len(values) {
-		lines = append(lines, fmt.Sprintf("For more send %s %d.", command, n+1))
+		lines = append(lines, fmt.Sprintf(s.lang.text("For more send %s %d."), command, n+1))
 	}
 	return strings.Join(lines, "\n")
 }
@@ -165,15 +170,15 @@ func (s *productSelection) handle(ctx context.Context, client *http.Client, toke
 			return s.summary(), true
 		case "variants", "variant":
 			if len(p.Variants) == 0 {
-				return "No variants to choose from.", true
+				return s.lang.text("No variants to choose from."), true
 			}
 			ids := slices.Sorted(maps.Keys(p.Variants))
 			if cmd == "variants" {
-				return productPage(ids, arg, "variants", p.Variants) + "\nSend variant N to select a number.", true
+				return s.productPage(ids, arg, "variants", p.Variants) + s.lang.text("\nSend variant N to select a number."), true
 			}
 			n, _ := strconv.Atoi(arg)
 			if n < 1 || n > len(ids) {
-				return "Send variants to see valid numbers.", true
+				return s.lang.text("Send variants to see valid numbers."), true
 			}
 			next = item{ASIN: ids[n-1], Variant: p.Variants[ids[n-1]]}
 		case "accept":
@@ -181,7 +186,7 @@ func (s *productSelection) handle(ctx context.Context, client *http.Client, toke
 				return "", false
 			}
 			if !p.Customizable {
-				return "No customization terms to accept.", true
+				return s.lang.text("No customization terms to accept."), true
 			}
 			next.AcceptTerms = true
 		case "set", "options":
@@ -189,19 +194,19 @@ func (s *productSelection) handle(ctx context.Context, client *http.Client, toke
 			value = strings.TrimSpace(value)
 			n, _ := strconv.Atoi(id)
 			if !next.AcceptTerms || n < 1 || n > len(p.Fields) {
-				return "Send product to see your customization fields.", true
+				return s.lang.text("Send product to see your customization fields."), true
 			}
 			f := p.Fields[n-1]
 			if cmd == "options" {
 				if f.Type == "text" {
-					return "Send set " + id + " followed by your text.", true
+					return s.lang.text("Send set ") + id + s.lang.text(" followed by your text."), true
 				}
-				return productPage(f.Values, value, "options "+id, nil) + "\nSend set " + id + " followed by the exact value.", true
+				return s.productPage(f.Values, value, "options "+id, nil) + s.lang.text("\nSend set ") + id + s.lang.text(" followed by the exact value."), true
 			}
 			if value == "" || len(value) > 512 || strings.ContainsFunc(value, unicode.IsControl) ||
 				f.Type != "text" && !slices.Contains(f.Values, value) ||
 				f.MaxLength > 0 && len(utf16.Encode([]rune(value))) > f.MaxLength {
-				return "Check the value for " + f.Label + ". Send options " + id + " for help.", true
+				return s.lang.text("Check the value for ") + f.Label + s.lang.text(". Send options ") + id + s.lang.text(" for help."), true
 			}
 			next.Customization = map[string]string{f.Label: value}
 			for _, earlier := range p.Fields[:n-1] {
@@ -214,17 +219,17 @@ func (s *productSelection) handle(ctx context.Context, client *http.Client, toke
 		}
 	}
 
-	*s = productSelection{}
+	*s = productSelection{lang: s.lang}
 	var p product
 	if api(ctx, client, token, "/products/options", "", next, &p) != nil ||
 		p.ASIN != next.ASIN || strings.TrimSpace(p.Title) == "" ||
 		len(next.Variant) > 0 && !maps.Equal(next.Variant, p.Variants[p.ASIN]) {
-		return "I couldn't look up this product.", true
+		return s.lang.text("I couldn't look up this product."), true
 	}
 	if strings.TrimSpace(p.Price) == "" {
-		p.Price = "Price unavailable"
+		p.Price = ""
 	}
 	next.Variant = p.Variants[p.ASIN]
-	*s = productSelection{Item: next, Product: p}
+	*s = productSelection{lang: s.lang, Item: next, Product: p}
 	return s.summary(), true
 }

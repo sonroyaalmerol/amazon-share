@@ -1,0 +1,156 @@
+package main
+
+import (
+	"context"
+	"database/sql"
+	"strings"
+	"unicode"
+)
+
+type language string
+
+const (
+	english language = "en"
+	tagalog language = "tl"
+	cebuano language = "ceb"
+)
+
+type phrase struct{ en, tl, ceb string }
+
+var translations = func() map[string]phrase {
+	result := map[string]phrase{}
+	for _, list := range [][]phrase{orderPhrases, productPhrases} {
+		for _, p := range list {
+			result[p.en] = p
+		}
+	}
+	return result
+}()
+
+func (l language) text(s string) string {
+	if p, ok := translations[s]; ok {
+		switch l {
+		case tagalog:
+			return p.tl
+		case cebuano:
+			return p.ceb
+		}
+	}
+	return s
+}
+
+func (l language) status(s string) string { return l.text(strings.ReplaceAll(s, "_", " ")) }
+
+func detectLanguage(text string, current language) language {
+	words := strings.Fields(strings.ToLower(text))
+	if len(words) > 0 && words[0] == "ask" {
+		words = words[1:]
+	}
+	if len(words) == 0 || privateCommand(words[0]) || words[0] == "asin" || (words[0] == "status" || words[0] == "track") && len(words) < 3 {
+		return ""
+	}
+	tl, ceb, shared, en := 0, 0, 0, 0
+	link := false
+	for _, word := range words {
+		if strings.Contains(word, "/") {
+			link = true
+			continue
+		}
+		for _, w := range strings.FieldsFunc(word, func(r rune) bool { return !unicode.IsLetter(r) }) {
+			switch w {
+			case "tagalog", "filipino", "ano", "anong", "alin", "aling", "saan", "nasaan", "nasan", "magkano", "paano", "bakit", "gaano", "kailan", "paki", "patingin", "pakilagay", "pakidagdag", "pakicheck", "pakitingin", "pakita", "pakibigay", "pakibili", "pakitanong", "pakiadd", "pakiorder", "parating", "nandito", "nasa", "sino", "magandang", "gano", "kailangang", "akin", "natin", "namin", "nyo", "niyo", "nang", "din", "rin", "ganyan", "ngayon", "nalang", "ngaun", "paadd", "idagdag", "dagdagan", "lagay", "ilagay", "tanggalin", "bili", "bilhin", "lahat", "ito", "itong", "nito", "yan", "iyan", "niyan", "aking", "yung", "nung", "meron", "mayroon", "hindi", "po", "opo", "dalawa", "isa", "tatlo", "presyo", "maganda", "mura":
+				tl++
+			case "cebuano", "bisaya", "binisaya", "unsa", "unsay", "unsang", "asa", "asay", "diin", "pila", "pilay", "tagpila", "tagpilay", "kanus", "ngano", "nganong", "giunsa", "unsaon", "palihog", "palihug", "kinsa", "gikan", "sulod", "pud", "ni", "nangita", "pwedi", "moabot", "maabot", "kadtong", "kining", "kaning", "ning", "anhi", "nindot", "ipakita", "tanawa", "kuhaa", "ibutang", "idugang", "dugangi", "isud", "palita", "mopalit", "ganahan", "akong", "akoa", "nako", "nimo", "imoha", "imong", "kini", "kadto", "kana", "kani", "ani", "niana", "niini", "ana", "naa", "naay", "dili", "diri", "didto", "ra", "gyud", "jud", "baligya", "duha", "tulo", "kaayo", "karon", "ug", "og", "saon", "maayong", "barato":
+				ceb++
+			case "kamusta", "kumusta", "pwede", "puwede", "gusto", "ko", "lang", "wala", "salamat":
+				shared++
+			case "my", "what", "how", "when", "where", "which", "why", "can", "could", "please", "show", "check", "much", "would", "want", "this", "these", "those", "hello", "english", "thanks", "give", "the", "is", "price", "does", "cost", "who", "find", "look", "two", "one", "three", "put", "list":
+				en++
+			}
+		}
+	}
+	switch {
+	case ceb > 0 && ceb >= tl:
+		return cebuano
+	case tl > 0:
+		return tagalog
+	case shared > 0 && current == cebuano:
+		return cebuano
+	case shared > 0:
+		return tagalog
+	case en > 1 && !link, en > 0 && current != tagalog && current != cebuano:
+		return english
+	}
+	return ""
+}
+
+const languageHelp = "language auto · language English · language Tagalog · language Cebuano"
+
+func (c *conversation) chooseLanguage(ctx context.Context, text string) string {
+	previous, locked := c.lang, c.fixed
+	var reply string
+	cmd, arg, _ := strings.Cut(strings.ToLower(text), " ")
+	if cmd == "language" {
+		switch strings.TrimSpace(arg) {
+		case "auto":
+			c.fixed = false
+			c.lang = english
+			reply = "I'll follow the language of your messages."
+		case "english", "en":
+			c.fixed = true
+			c.lang = english
+			reply = "I'll reply in English."
+		case "tagalog", "filipino", "tl":
+			c.fixed = true
+			c.lang = tagalog
+			reply = "Sasagot ako sa Tagalog."
+		case "cebuano", "bisaya", "ceb":
+			c.fixed = true
+			c.lang = cebuano
+			reply = "Motubag ko sa Bisaya."
+		default:
+			return languageHelp
+		}
+	} else if !c.fixed {
+		if l := detectLanguage(text, c.lang); l != "" {
+			c.lang = l
+		}
+	}
+	c.product.lang = c.lang
+	if c.db != nil && (previous != c.lang || locked != c.fixed) {
+		_, err := c.db.ExecContext(ctx, "INSERT OR REPLACE INTO languages VALUES (?, ?, ?)", trackingMember(c.sender, c.token), c.lang, c.fixed)
+		if err != nil {
+			c.lang, c.fixed, c.product.lang = previous, locked, previous
+			return "I couldn't save the language. Please try again."
+		}
+	}
+	return reply
+}
+
+func (c *conversation) loadLanguage(ctx context.Context) error {
+	err := c.db.QueryRowContext(ctx, "SELECT language, fixed FROM languages WHERE member=?", trackingMember(c.sender, c.token)).Scan(&c.lang, &c.fixed)
+	if err == sql.ErrNoRows {
+		return nil
+	}
+	c.product.lang = c.lang
+	return err
+}
+
+func greeting(text string) bool {
+	switch strings.Trim(strings.ToLower(text), " !?,.🐾") {
+	case "rem", "hi", "hello", "hey", "hello rem", "hi rem", "hey rem", "kumusta", "kamusta", "kamusta rem", "kumusta rem", "kumusta ka", "kamusta ka", "magandang araw rem", "maayong buntag rem", "maayong gabii rem", "maayong adlaw rem", "maayong buntag", "maayong gabii", "maayong adlaw", "magandang araw", "magandang umaga", "who are you", "sino ka", "kinsa ka":
+		return true
+	}
+	return false
+}
+
+func (l language) intro() string {
+	switch l {
+	case cebuano:
+		return "Ako si Rem, inyong itom ug kapehon nga mini dachshund. 🐾"
+	case tagalog:
+		return "Ako si Rem, ang itim at kayumanggi ninyong mini dachshund. 🐾"
+	default:
+		return "I'm Rem, your black-and-brown mini dachshund. 🐾"
+	}
+}
