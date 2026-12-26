@@ -42,6 +42,11 @@ async (origin, item, add, maxQuantity) => {
     const customize = document.querySelector('#gestalt-popover-button-announce')
     const product = {asin:item.asin,title:document.querySelector('#productTitle')?.innerText.trim()||'',
         customizable:!!visible(customize),ready:false}
+    const photo = src => {
+        const url = URL.parse(src)
+        return url?.protocol==='https:' && ['m.media-amazon.com','images-na.ssl-images-amazon.com'].includes(url.hostname) &&
+            url.pathname.startsWith('/images/I/') ? url.origin+url.pathname.replace(/\._[^/]*_(?=\.\w+$)/,'') : ''
+    }
     const enabled = el => !el.closest(':disabled,[aria-disabled="true"]')
     if (!add) {
         product.quantities = list(document,'select#quantity option').filter(enabled)
@@ -62,10 +67,8 @@ async (origin, item, add, maxQuantity) => {
         const images = new Set()
         for (const image of list(document,'#landingImage, #imgBlkFront, #altImages .imageThumbnail img')) {
             for (const src of [image.dataset.oldHires,image.src]) {
-                const url = URL.parse(src)
-                if (url?.protocol==='https:' && ['m.media-amazon.com','images-na.ssl-images-amazon.com'].includes(url.hostname)
-                    && url.pathname.startsWith('/images/I/')) {
-                    images.add(url.origin+url.pathname)
+                if (photo(src)) {
+                    images.add(photo(src))
                     break
                 }
             }
@@ -145,6 +148,15 @@ async (origin, item, add, maxQuantity) => {
             if (!/^[A-Z0-9]{10}$/.test(id) || !Array.isArray(values) || values.length!==dimensions.length ||
                 !values.every(v=>typeof v==='string' && v.length<=512)) continue
             product.variants[id] = Object.fromEntries(dimensions.map((key,n)=>[key,values[n]]))
+        }
+    }
+    if (!add && product.variants) {
+        product.variant_images = Object.create(null)
+        for (const image of list(document,'img.swatch-image[alt], [id^="variation_"] li img[alt]')) {
+            const src = photo(image.src)
+            if (!src) continue
+            for (const [id,values] of Object.entries(product.variants))
+                if (Object.values(values).includes(image.alt.trim())) product.variant_images[id] ??= src
         }
     }
     if (item.variant && Object.keys(item.variant).length) check(equal(item.variant,product.variants?.[item.asin]||{}))

@@ -53,6 +53,7 @@ type quote struct {
 }
 type order struct {
 	ID, Status string
+	Problem    string
 	Created    time.Time `json:"created_at"`
 	selection
 	Quote    *quote
@@ -75,6 +76,8 @@ type conversation struct {
 	product       productSelection
 	draft         selection
 	titles        map[string]string
+	images        map[string]string
+	photos        []photo
 	addresses     []string
 	active        string
 	last          string
@@ -103,6 +106,7 @@ var orderID = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,128}$`)
 
 func (c *conversation) handle(ctx context.Context, text, messageID string) string {
 	text = strings.TrimSpace(text)
+	c.photos = nil
 	if text == unreadableCard {
 		if c.token == "" {
 			return ""
@@ -214,12 +218,14 @@ func (c *conversation) waiting() string {
 
 func (c *conversation) lookup(ctx context.Context, text string) (string, bool) {
 	c.product.more = ""
+	c.product.photos = nil
 	reply, ok := c.product.handle(ctx, c.client, c.token, text)
 	if !ok {
 		return "", false
 	}
 	c.step = ""
 	c.more = c.product.more
+	c.photos = c.product.photos
 	cmd, _, _ := strings.Cut(strings.ToLower(text), " ")
 	switch {
 	case cmd == "variants" && len(c.product.Product.Variants) > 0:
@@ -244,13 +250,13 @@ func (c *conversation) change(ctx context.Context, cmd, arg string) string {
 	case "address":
 		if n > 0 && n <= len(c.addresses) {
 			arg = c.addresses[n-1]
-		} else if _, err := strconv.Atoi(arg); err == nil || arg == "" {
+		} else if _, err := strconv.Atoi(arg); err == nil && len(arg) < 3 || arg == "" {
 			return c.listAddresses(ctx, "")
 		}
 		label := strings.Join(strings.Fields(arg), " ")
 		if len(label) > 512 {
 			c.step = askAddress
-			return c.lang.text("That address is too long. Please type it exactly as it's saved on Amazon.")
+			return c.lang.text("That's too long. Just the name or street is fine.")
 		}
 		c.draft.Address = label
 	case "add", "buy":
@@ -277,6 +283,10 @@ func (c *conversation) change(ctx context.Context, cmd, arg string) string {
 			c.titles = map[string]string{}
 		}
 		c.titles[c.product.Item.ASIN] = c.product.Product.Title
+		if c.images == nil {
+			c.images = map[string]string{}
+		}
+		c.images[c.product.Item.ASIN] = c.product.Product.photo()
 		c.draft.Items = append(items, line{c.product.Item, n})
 	case "qty", "remove":
 		index, count, _ := strings.Cut(arg, " ")
@@ -329,6 +339,9 @@ func (c *conversation) cart(ctx context.Context, manage bool) string {
 	}
 	c.step = askPrice
 	b.WriteString("\n\n" + c.lang.format("Send to: %s", c.draft.Address))
+	if !slices.Contains(c.addresses, c.draft.Address) {
+		b.WriteString("\n" + c.lang.text("I'll show you the full saved address before you buy anything."))
+	}
 	b.WriteString("\n" + c.lang.text("Wrong address? Reply ADDRESS."))
 	b.WriteString("\n\n" + c.lang.text("Want me to check the total with tax and delivery? Nothing gets bought yet.\nIf you want to add something, just send another link."))
 	return b.String()
@@ -377,7 +390,7 @@ func (c *conversation) loadAddresses(ctx context.Context) error {
 	}
 	c.addresses = nil
 	for _, o := range orders {
-		if o.Address != "" && !slices.Contains(c.addresses, o.Address) {
+		if o.Address != "" && o.Quote != nil && !slices.Contains(c.addresses, o.Address) {
 			c.addresses = append(c.addresses, o.Address)
 		}
 	}
@@ -416,10 +429,10 @@ func (c *conversation) askAddress(arg string) string {
 	c.step = askAddress
 	c.more = ""
 	if len(c.addresses) == 0 {
-		return c.lang.text("Where should I send it? Please type the name and full address exactly as they're saved on Amazon.")
+		return c.lang.text("Where should I send it? Just the name or street is fine, I'll find the saved address on Amazon.")
 	}
 	return c.lang.text("Where should I send it?") + "\n" + c.page(c.addresses, arg, "addresses") + "\n" +
-		c.lang.text("Reply with the number, or type another address exactly as it's saved on Amazon.")
+		c.lang.text("Send me the number. If it's not there, just the name or street is fine.")
 }
 
 func (c *conversation) listOrders(ctx context.Context, arg string) string {
@@ -479,7 +492,7 @@ func (c *conversation) checkout(ctx context.Context, messageID string) string {
 	switch err {
 	case httpError(400), httpError(413):
 		c.step = askAddress
-		return c.lang.text("Something isn't right with the cart or address. Please type the address again, exactly as it's saved on Amazon.")
+		return c.lang.text("Something isn't right with the cart or address. Where should I send it again?")
 	case httpError(409):
 		return c.lang.text("Your order has changed. Reply ORDERS to check it first.")
 	}
@@ -505,9 +518,23 @@ func (c *conversation) follow(ctx context.Context, id string) string {
 	return c.lang.text("I'll message you here when there's news.")
 }
 
+const addressUnclear = "I'm not sure which saved address you mean by \"%s\". Tell me a bit more, like the name and street number, or the postal code."
+
+// retryAddress puts a failed order back in the cart so only the address is asked again.
+func (c *conversation) retryAddress(o order) bool {
+	if o.Status != "failed" || o.Problem != "address" || len(o.Items) == 0 ||
+		c.active != o.ID && (c.active != "" || len(c.draft.Items) > 0) {
+		return false
+	}
+	c.active = ""
+	c.clearDraft()
+	c.draft.Items = o.Items
+	c.step = askAddress
+	return true
+}
+
 func (c *conversation) clearDraft() {
 	c.draft = selection{}
-	c.titles = nil
 	c.key = ""
 	c.editing = ""
 	c.reviewed = nil

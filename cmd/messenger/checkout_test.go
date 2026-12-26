@@ -95,7 +95,7 @@ func TestShoppingConversation(t *testing.T) {
 	caps := exchange{"/capabilities", "", liveCaps}
 	send := script(t,
 		exchange{"/products/options", `{"asin":"B012345678"}`, `{"asin":"B012345678","title":"Hat","price":"$9.99","ready":true}`},
-		exchange{"/orders", "", `{"orders":[{"id":"old","address":"Pat 1 Main","status":"delivered"}]}`},
+		exchange{"/orders", "", `{"orders":[{"id":"old","address":"Pat 1 Main","status":"delivered","quote":{}}]}`},
 		exchange{"/products/options", `{"asin":"B012345679"}`, `{"asin":"B012345679","title":"Shirt","ready":true}`},
 		caps, exchange{"/orders", cartJSON, "lost"}, caps, exchange{"/orders", cartJSON, quotingJSON},
 		exchange{"/orders/abc", "", quotingJSON},
@@ -141,21 +141,38 @@ func TestChoosingFromLists(t *testing.T) {
 	send := script(t,
 		exchange{"/products/options", `{"asin":"B012345678"}`, `{"asin":"B012345678","title":"Mouse","ready":true,` + variants + `}`},
 		exchange{"/products/options", `{"asin":"B012345679","variant":{"color_name":"Orange"}}`, `{"asin":"B012345679","title":"Mouse","ready":true,` + variants + `}`},
-		exchange{"/orders", "", `{"orders":[{"id":"one","address":"Pat 1 Main","status":"delivered"},{"id":"two","address":"Lee 2 Main","status":"shipped","quote":{"items":[{"title":"Hat"},{"title":"Sock"}]}}]}`},
-		exchange{"/orders", "", `{"orders":[{"id":"one","address":"Pat 1 Main","status":"delivered"},{"id":"two","address":"Lee 2 Main","status":"shipped","quote":{"items":[{"title":"Hat"},{"title":"Sock"}]}}]}`},
-		exchange{"/orders", "", `{"orders":[{"id":"one","address":"Pat 1 Main","status":"delivered"},{"id":"two","address":"Lee 2 Main","status":"shipped","quote":{"items":[{"title":"Hat"},{"title":"Sock"}]}}]}`},
+		exchange{"/orders", "", `{"orders":[{"id":"one","address":"Pat 1 Main","status":"delivered","quote":{}},{"id":"two","address":"Lee 2 Main","status":"shipped","quote":{"items":[{"title":"Hat"},{"title":"Sock"}]}}]}`},
+		exchange{"/orders", "", `{"orders":[{"id":"one","address":"Pat 1 Main","status":"delivered","quote":{}},{"id":"two","address":"Lee 2 Main","status":"shipped","quote":{"items":[{"title":"Hat"},{"title":"Sock"}]}}]}`},
+		exchange{"/orders", "", `{"orders":[{"id":"one","address":"Pat 1 Main","status":"delivered","quote":{}},{"id":"two","address":"Lee 2 Main","status":"shipped","quote":{"items":[{"title":"Hat"},{"title":"Sock"}]}}]}`},
 		exchange{"/orders/two", "", `{"id":"two","status":"delivered"}`},
 	)
 	send("asin B012345678", "Selected: Black", "CHOICES")
 	send("colors", "1. Black\n2. Orange", "send me the number")
 	send("two", "Selected: Orange")
 	send("one", "1 × Mouse (Orange)", "1. Pat 1 Main\n2. Lee 2 Main")
-	send("somewhere nice", "full address")
+	send("oo", "find the saved address")
 	send("2", "Send to: Lee 2 Main")
 	send("address", "Where should I send it")
-	send("Kim 3 Side Street", "Send to: Kim 3 Side Street")
+	send("sa balay ni Kim", "Send to: sa balay ni Kim", "full saved address")
 	send("orders", "2. Hat and 1 more: on its way")
 	send("2", "delivered")
+}
+
+func TestUnclearAddressKeepsCart(t *testing.T) {
+	failed := `{"id":"abc","status":"failed","problem":"address","address":"Rosa","items":[{"asin":"B012345678","quantity":2}]}`
+	caps := exchange{"/capabilities", "", preview}
+	send := script(t,
+		exchange{"/products/options", `{"asin":"B012345678"}`, `{"asin":"B012345678","title":"Hat","ready":true}`},
+		exchange{"/orders", "", `{"orders":[]}`},
+		caps, exchange{"/orders", `{"items":[{"asin":"B012345678","quantity":2}],"address":"Rosa"}`, quotingJSON},
+		exchange{"/orders/abc", "", failed},
+	)
+	send("asin B012345678", "How many")
+	send("2", "name or street is fine")
+	send("Rosa", "Send to: Rosa")
+	send("yes", "check the total")
+	send("status", `mean by "Rosa"`, "postal code")
+	send("Rosa 123 Main", "2 × Hat", "Send to: Rosa 123 Main")
 }
 
 func TestEditAndCancelPreview(t *testing.T) {

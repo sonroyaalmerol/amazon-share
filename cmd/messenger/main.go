@@ -184,9 +184,18 @@ func listen(ctx context.Context, client *whatsmeow.Client, cfg config, report fu
 		}
 		return nil
 	}
-	agent := newShoppingAgent(os.Getenv("OLLAMA_API_KEY"), os.Getenv("OPENCODE_GO_API_KEY"))
 	chats := map[string]*conversation{}
-	notify := orderNotifications(chats, send)
+	reply := func(ctx context.Context, sender, text string) error {
+		if chat := chats[sender]; chat != nil && len(chat.photos) > 0 {
+			if err := sendPhotos(ctx, client, sender, chat.photos); err != nil {
+				fmt.Fprintln(os.Stderr, "Product photo skipped:", err)
+			}
+			chat.photos = nil
+		}
+		return send(ctx, sender, text)
+	}
+	agent := newShoppingAgent(os.Getenv("OLLAMA_API_KEY"), os.Getenv("OPENCODE_GO_API_KEY"))
+	notify := orderNotifications(chats, reply)
 	updates := time.NewTicker(10 * time.Second)
 	defer updates.Stop()
 	var recent [128]string
@@ -221,7 +230,7 @@ func listen(ctx context.Context, client *whatsmeow.Client, cfg config, report fu
 				if answer == "" {
 					return
 				}
-				if send(ctx, req.to.User, answer) != nil {
+				if reply(ctx, req.to.User, answer) != nil {
 					chat.reviewed = nil
 					fmt.Fprintln(os.Stderr, "Messenger reply failed.")
 				}

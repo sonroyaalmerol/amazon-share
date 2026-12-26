@@ -70,6 +70,8 @@ type shop struct {
 	fail      bool
 	mismatch  bool
 	quoteErr  bool
+	resolved  string
+	noAddress bool
 	quoteHang bool
 	delivery  []amazon.Choice
 }
@@ -95,13 +97,18 @@ func (s *shop) Quote(ctx context.Context, p amazon.Pair, lines []amazon.Line, ch
 		<-ctx.Done()
 		return amazon.Quote{}, ctx.Err()
 	}
+	if s.noAddress {
+		return amazon.Quote{}, fmt.Errorf("%w: secret", amazon.ErrAddressUnmatched)
+	}
 	if s.quoteErr {
 		return amazon.Quote{}, errors.New("secret")
 	}
 	if err := expectedQuote.Match(choices); err != nil {
 		return amazon.Quote{}, err
 	}
-	return expectedQuote, nil
+	quote := expectedQuote
+	quote.Address = s.resolved
+	return quote, nil
 }
 
 func (s *shop) Place(_ context.Context, p amazon.Pair, lines []amazon.Line, confirmed amazon.Quote) (string, error) {
@@ -687,6 +694,32 @@ func TestConfirmRequiresCurrentQuote(t *testing.T) {
 	}
 	if got := parse[order](t, request(t, s, family[0], "POST", apiOrders+"/"+id+"/confirm", "", `{}`, 200)); got.Status != ordered || store.places != 1 {
 		t.Fatalf("want a replay without a quote id on an ordered order to return the record, got %q with %d placements", got.Status, store.places)
+	}
+}
+
+func TestQuoteReplacesLooseAddress(t *testing.T) {
+	const full = "Pat 111 First Street Toronto ON A1A 1A1"
+	s := start(t, filepath.Join(t.TempDir(), "db"), family[:1], &shop{resolved: full}, false)
+	id := create(t, s, "k")
+	quoted(t, s, id)
+	o := parse[order](t, request(t, s, family[0], "GET", apiOrders+"/"+id, "", "", 200))
+	if o.Address != full {
+		t.Fatalf("quoted order kept address %q", o.Address)
+	}
+	if replay := parse[order](t, request(t, s, family[0], "POST", apiOrders, "k", newOrder, 200)); replay.ID != id {
+		t.Fatal("retry of the original request created another order")
+	}
+}
+
+func TestUnmatchedAddressIsReported(t *testing.T) {
+	s := start(t, filepath.Join(t.TempDir(), "db"), family[:1], &shop{noAddress: true}, false)
+	id := create(t, s, "k")
+	if err := s.process(t.Context(), false); err != nil {
+		t.Fatal(err)
+	}
+	o := parse[order](t, request(t, s, family[0], "GET", apiOrders+"/"+id, "", "", 200))
+	if o.Status != failed || o.Problem != "address" {
+		t.Fatalf("got status %q problem %q", o.Status, o.Problem)
 	}
 }
 

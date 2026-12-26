@@ -49,10 +49,10 @@ Run the matching [Amazon Share API](../../README.md#configure-members) on `127.0
 
 **Review existing mappings before upgrading.** A sender previously enabled for product lookup can now place orders when the API has `live` enabled. Start with `live` false and complete the [owner checks](../../README.md#connect-amazonca) before enabling purchases. Quotes change the real shared Amazon cart even in preview mode. Avoid shopping on the shared account during checkout.
 
-Share a product from the Amazon app or send its link. The bot asks one question at a time and accepts plain answers.
+Share a product from the Amazon app or send its link. The bot asks one question at a time and accepts plain answers. It sends a photo of the selected item, a numbered photo grid for `CHOICES` and the photos again with the order review. Photos come directly from Amazon's image servers. If one cannot be loaded the text still arrives.
 
 1. It shows the product and asks how many. Reply with a number, or `CHOICES` to pick another color, size or style. Amazon.ca, Amazon.com, `a.co` and `amzn.to` links use the Canadian offer.
-2. It asks where to send it. Reply with the number of an address from your Amazon Share history or type one exactly as saved on Amazon, including recipient and unit. With a single known address it fills that in and shows it. Reply `ADDRESS` to change it. The client cannot browse the Amazon address book or add an address.
+2. It asks where to send it. Reply with the number of an address already used, or type any part of a saved one, such as a name or `123 Main`. Checkout picks the single saved address that fits and the review shows it in full. If none or several fit, the bot asks for more detail and keeps the cart. With a single known address it fills that in and shows it. Reply `ADDRESS` to change it. The client cannot list the Amazon address book or add an address.
 3. It offers to check the total. Reply `YES` to request a quote, or send another link to add up to ten products. Nothing is bought at this point.
 4. It sends the items, address, card, delivery and total in CAD. Reply with a number for a different delivery, `EDIT` to change items or `CANCEL` to stop. Each change needs a fresh quote.
 5. To buy in live mode, reply `BUY` and the four digits shown. The digits come from that exact quote, so an old message or a plain `YES` cannot buy anything. In preview mode the workflow ends here.

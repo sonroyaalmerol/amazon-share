@@ -98,6 +98,7 @@ type Product struct {
 	Returns        string                       `json:"returns,omitempty"`
 	Quantities     []int                        `json:"quantities,omitempty"`
 	Variants       map[string]map[string]string `json:"variants,omitempty"`
+	VariantImages  map[string]string            `json:"variant_images,omitempty"`
 	Customizable   bool                         `json:"customizable"`
 	Fields         []Field                      `json:"fields,omitempty"`
 	Ready          bool                         `json:"ready"`

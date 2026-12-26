@@ -60,6 +60,9 @@ func (c *conversation) status(ctx context.Context, id string) string {
 		return c.lang.text(unavailable)
 	}
 	c.last = id
+	if c.retryAddress(o) {
+		return c.lang.format(addressUnclear, o.Address)
+	}
 	header := o.name(c.lang) + ": " + c.lang.status(o.Status)
 	if o.Status != "pending" && o.Status != "quoting" {
 		if c.active == id {
@@ -113,7 +116,9 @@ func (c *conversation) review(o order, caps capabilities) string {
 	q := o.Quote
 	var b strings.Builder
 	b.WriteString(c.lang.text("Here's your order:"))
+	c.photos = nil
 	for _, l := range o.Items {
+		c.photos = append(c.photos, photo{url: c.images[l.ASIN]})
 		title, extra := "", ""
 		for _, i := range q.Items {
 			if i.ASIN == l.ASIN {

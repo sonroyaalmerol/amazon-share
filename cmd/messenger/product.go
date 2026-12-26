@@ -20,15 +20,17 @@ type item struct {
 }
 
 type product struct {
-	ASIN         string                       `json:"asin"`
-	Title        string                       `json:"title"`
-	Price        string                       `json:"price"`
-	Quantities   []int                        `json:"quantities"`
-	Variants     map[string]map[string]string `json:"variants"`
-	Customizable bool                         `json:"customizable"`
-	Fields       []productField               `json:"fields"`
-	Ready        bool                         `json:"ready"`
-	Unsupported  string                       `json:"unsupported"`
+	ASIN          string                       `json:"asin"`
+	Title         string                       `json:"title"`
+	Price         string                       `json:"price"`
+	Quantities    []int                        `json:"quantities"`
+	Variants      map[string]map[string]string `json:"variants"`
+	Images        []string                     `json:"images"`
+	VariantImages map[string]string            `json:"variant_images"`
+	Customizable  bool                         `json:"customizable"`
+	Fields        []productField               `json:"fields"`
+	Ready         bool                         `json:"ready"`
+	Unsupported   string                       `json:"unsupported"`
 }
 
 type productField struct {
@@ -45,6 +47,7 @@ type productSelection struct {
 	Item    item
 	Product product
 	more    string
+	photos  []photo
 }
 
 const needProduct = "Send me an Amazon link first."
@@ -174,6 +177,7 @@ func (s *productSelection) productPage(values []string, page, command string, va
 	for i := (n - 1) * size; i < min(n*size, len(values)); i++ {
 		label := values[i]
 		if variants != nil {
+			s.photos = append(s.photos, photo{s.Product.VariantImages[label], i + 1})
 			if name := choiceLabel(variants[label]); name != "" {
 				label = name
 			}
@@ -265,5 +269,6 @@ func (s *productSelection) handle(ctx context.Context, client *http.Client, toke
 	}
 	next.Variant = p.Variants[p.ASIN]
 	*s = productSelection{lang: s.lang, Item: next, Product: p}
+	s.photos = []photo{{url: p.photo()}}
 	return s.summary(), true
 }

@@ -83,9 +83,13 @@ const delayedAddressPage = `<div id="shipping-address-selection-panel"></div>
 const duplicateAddressPage = `<div id="shipping-address-selection-panel"><label><input type="radio" id="dest" name="destinationSubmissionUrl"><div class="destination-data-alignment"><span>Alex</span><span>32 MAIN, TORONTO</span></div></label><label><input type="radio" name="destinationSubmissionUrl"><div class="destination-data-alignment"><span>Alex</span><span>32 MAIN, TORONTO</span></div></label></div>
 <div id="checkout-primary-continue-button-id">Deliver to this address<input type="submit" onclick="if(dest.checked)location.href='/checkout/p/test/pay'"></div>`
 
+var severalAddressPage = strings.Replace(addressPage, `</label></div>`, `</label><label><input type="radio" name="destinationSubmissionUrl"><div class="destination-data-alignment"><span>Alexandra</span><span>45 MAIN, TORONTO</span></div></label></div>`, 1)
+
 var addressPageByCase = map[string]string{
 	"late address radio": delayedAddressPage,
 	"duplicate address":  duplicateAddressPage,
+	"several people":     severalAddressPage,
+	"one of several":     severalAddressPage,
 }
 
 func mutateAfterFirstQuery(selector, mutation string) string {
@@ -1050,9 +1054,16 @@ func TestCanadianCheckout(t *testing.T) {
 		{"duplicate line", "B000DEF456", "B000ABC123", "", "", "", true, "failed preview verification"},
 		{"duplicate extra block", `</body>`, `<div class="checkout-experience-item-block"><span hidden data-testid="Item_asin_2_0_0">B000ABC123</span><fieldset id="lineItemQuantity_3"><span data-a-selector="inner-value">1</span></fieldset></div></body>`, "", "", "", true, "failed preview verification"},
 		{"wrong address", "32 Main", "32 Main Unit B", "", "", "", true, "failed preview verification"},
-		{"unsaved address", "", "", "Alex 99 Other Toronto", "", "", true, "waiting for addressChoose: context deadline exceeded"},
+		{"unsaved address", "", "", "Alex 99 Other Toronto", "", "", true, ErrAddressUnmatched.Error() + ": failed addressFind verification"},
+		{"name only", "", "", "sa balay ni alex", "", "", true, ""},
+		{"street only", "", "", "32 main st", "", "", true, ErrAddressUnmatched.Error() + ": failed addressFind verification"},
+		{"part of address", "", "", "32 main", "", "", true, ""},
+		{"other house number", "", "", "Alex 3 Main", "", "", true, ErrAddressUnmatched.Error() + ": failed addressFind verification"},
+		{"only filler", "", "", "sa balay", "", "", true, ErrAddressUnmatched.Error() + ": failed addressFind verification"},
+		{"several people", "", "", "main toronto", "", "", true, ErrAddressUnmatched.Error() + ": failed addressFind verification"},
+		{"one of several", "", "", "alex", "", "", true, ""},
 		{"late address radio", "", "", "", "", "", true, ""},
-		{"duplicate address", "", "", "", "", "", true, "failed addressChoose verification"},
+		{"duplicate address", "", "", "", "", "", true, ErrAddressUnmatched.Error() + ": failed addressFind verification"},
 		{"late matching payment", "", "", "", "", delayedPayPage, true, ""},
 		{"duplicate payment", "", "", "", "", duplicatePayPage, true, "failed cardChoose verification"},
 		{"second payment", "Mastercard 1234", "Mastercard 1234 and gift balance", "", "", "", true, "failed cardVerify verification"},
@@ -1154,7 +1165,7 @@ func TestCanadianCheckout(t *testing.T) {
 			b.origin = server.URL
 			ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 			defer cancel()
-			_, err := b.Quote(ctx, Pair{address, card}, []Line{
+			quote, err := b.Quote(ctx, Pair{address, card}, []Line{
 				{Item: Item{ASIN: "B000ABC123"}, Quantity: 1},
 				{Item: Item{ASIN: "B000DEF456"}, Quantity: 2},
 			}, nil)
@@ -1163,6 +1174,9 @@ func TestCanadianCheckout(t *testing.T) {
 			}
 			if tc.wantErr != "" && (err == nil || err.Error() != tc.wantErr) {
 				t.Fatalf("preview for %s returned %v, want error %q", tc.name, err, tc.wantErr)
+			}
+			if err == nil && quote.Address != savedAddress {
+				t.Fatalf("preview for %s used address %q, want %q", tc.name, quote.Address, savedAddress)
 			}
 		})
 	}

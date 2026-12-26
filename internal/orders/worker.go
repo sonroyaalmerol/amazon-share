@@ -169,6 +169,9 @@ func (s *Server) quote(ctx context.Context, a account, r *record) error {
 			return nil
 		}
 		log.Printf("quote failed for order %s: %v", r.Order.ID, err)
+		if errors.Is(err, amazon.ErrAddressUnmatched) {
+			r.Order.Problem = "address"
+		}
 		return s.update(a, r, failed)
 	}
 	return s.db.Update(func(tx *bolt.Tx) error {
@@ -179,6 +182,13 @@ func (s *Server) quote(ctx context.Context, a account, r *record) error {
 		}
 		if current.Order.Status != quoting {
 			return conflict
+		}
+		if quoted.Address != "" && quoted.Address != r.Order.Address {
+			if r.Original == nil {
+				original := r.Order.requestBody
+				r.Original = &original
+			}
+			r.Order.Address = quoted.Address
 		}
 		r.Order.Quote = &quote{ID: rand.Text(), ExpiresAt: s.now().UTC().Add(lifetime), Quote: quoted}
 		return s.save(b, r, pending)

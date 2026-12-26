@@ -51,6 +51,9 @@ func unwatchOrder(ctx context.Context, db *sql.DB, sender, token, orderID string
 func orderNotifications(chats map[string]*conversation, send func(context.Context, string, string) error) notifyMember {
 	return func(ctx context.Context, sender string, event orderEvent, text string) error {
 		chat := chats[sender]
+		if chat != nil {
+			chat.retryAddress(event.Order)
+		}
 		if chat == nil || chat.active != event.Order.ID || event.Order.Status != "pending" {
 			return send(ctx, sender, text)
 		}
@@ -147,6 +150,9 @@ func (e orderEvent) notification(lang language) (string, bool) {
 	case "review":
 		return lang.format("%s: I'm not sure this order went through. Please ask the person who runs this Amazon account to check, and don't order it again yet.", name), false
 	case "failed":
+		if o.Problem == "address" {
+			return lang.format(addressUnclear, o.Address), true
+		}
 		return lang.format("%s: Sorry, this didn't go through. Please ask the person who runs this Amazon account before trying again.", name), true
 	case "expired":
 		return lang.format("%s: You didn't answer in time, so I let it go. Nothing was bought. Send me the link again if you still want it.", name), true

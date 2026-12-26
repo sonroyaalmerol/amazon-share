@@ -38,6 +38,7 @@ type CheckoutItem struct {
 }
 
 type Quote struct {
+	Address       string         `json:"-"`
 	Breakdown     []Charge       `json:"breakdown,omitempty"`
 	Items         []CheckoutItem `json:"items,omitempty"`
 	TotalCents    int            `json:"total_cents"`

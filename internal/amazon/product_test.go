@@ -10,6 +10,7 @@ import (
 
 func TestProductVariants(t *testing.T) {
 	const page = `<!doctype html><form><input name="ASIN" value="B000ABC123"><button id="add-to-cart-button">Add</button></form>`
+	const swatch = `<ul><li><img class="swatch-image" alt="Blue" src="https://m.media-amazon.com/images/I/blue._SS64_.jpg"></li><li><img class="swatch-image" alt="Blue" src="https://example.com/images/I/bad.jpg"></li></ul>`
 	const open = `<script type="text/plain">P.register('twister-js-init-dpx-data', function(){var dataToReturn = {`
 	const close = `}; return dataToReturn; });</script>`
 	const dims = `"dimensions":["size_name","color_name"]`
@@ -36,7 +37,7 @@ func TestProductVariants(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			b := testBrowser(t)
-			useOrigin(t, b, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, page+tt.script) }))
+			useOrigin(t, b, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, page+tt.script+swatch) }))
 			p := b.client.MustPage(b.origin + "/dp/B000ABC123")
 			defer p.MustClose()
 			item := Item{ASIN: "B000ABC123", Variant: map[string]string{"size_name": "Small", "color_name": "Blue"}}
@@ -50,6 +51,8 @@ func TestProductVariants(t *testing.T) {
 				}
 			} else if err != nil || !got.Ready || got.Variants[item.ASIN]["color_name"] != tt.colour {
 				t.Fatalf("got %+v, %v", got, err)
+			} else if want := "https://m.media-amazon.com/images/I/blue.jpg"; tt.colour == "Blue" && got.VariantImages[item.ASIN] != want {
+				t.Fatalf("got variant photos %v, want %s", got.VariantImages, want)
 			}
 		})
 	}

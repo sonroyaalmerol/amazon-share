@@ -434,6 +434,7 @@ type checkoutState struct {
 	Origin                  string            `json:"origin"`
 	Overrides               map[string]string `json:"overrides"`
 	Pair                    Pair              `json:"pair"`
+	FindAddress             bool              `json:"findAddress"`
 	Order                   string            `json:"order"`
 	AllowCanadianDollarSign bool              `json:"allowCanadianDollarSign"`
 	Lines                   []Line            `json:"lines"`
@@ -456,6 +457,7 @@ type session struct {
 	choices       []Choice
 	quoted        []Shipment
 	maxTotalCents int
+	findAddress   bool
 }
 
 func (s *session) close() {
@@ -515,6 +517,7 @@ func (s *session) stepArg(name, arg string) (string, error) {
 		Origin:                  s.browser.origin,
 		Overrides:               s.browser.selectors,
 		Pair:                    s.pair,
+		FindAddress:             s.findAddress,
 		Order:                   s.order,
 		AllowCanadianDollarSign: s.browser.allowCanadianDollarSign,
 		Lines:                   s.lines,
@@ -824,8 +827,10 @@ func (s *session) restoreCart(ctx context.Context, remembered []string, saved sa
 }
 
 var (
-	orderID              = regexp.MustCompile(`^[0-9]{3}-[0-9]{7}-[0-9]{7}$`)
-	productID            = regexp.MustCompile(`^[A-Z0-9]{10}$`)
+	orderID   = regexp.MustCompile(`^[0-9]{3}-[0-9]{7}-[0-9]{7}$`)
+	productID = regexp.MustCompile(`^[A-Z0-9]{10}$`)
+	// ErrAddressUnmatched means the requested address fits no saved address, or several.
+	ErrAddressUnmatched  = errors.New("no single saved address matches")
 	errProfileLocked     = errors.New("Hexium profile is in use by another amazon-share process")
 	errCartNotCleared    = errors.New("shared cart still holds item")
 	errSavedNotRestored  = errors.New("saved cart rows not restored")
@@ -864,11 +869,11 @@ func (b *Browser) Place(ctx context.Context, pair Pair, lines []Line, confirmed 
 	if err := confirmed.Match(choices); err != nil {
 		return "", fmt.Errorf("%w: %w", errVerification, err)
 	}
-	return b.checkout(ctx, pair, lines, choices, confirmed.Shipments, confirmed.TotalCents, purchaseOrder)
+	return b.checkout(ctx, &pair, lines, choices, confirmed.Shipments, confirmed.TotalCents, purchaseOrder)
 }
 
 func (b *Browser) Quote(ctx context.Context, pair Pair, lines []Line, choices []Choice) (Quote, error) {
-	value, err := b.checkout(ctx, pair, lines, choices, nil, 0, quoteOnly)
+	value, err := b.checkout(ctx, &pair, lines, choices, nil, 0, quoteOnly)
 	if err != nil {
 		return Quote{}, err
 	}
@@ -876,13 +881,14 @@ func (b *Browser) Quote(ctx context.Context, pair Pair, lines []Line, choices []
 	if err := json.Unmarshal([]byte(value), &quote); err != nil {
 		return Quote{}, fmt.Errorf("%w: quote payload", errVerification)
 	}
+	quote.Address = pair.Address
 	if err := quote.Match(choices); err != nil {
 		return Quote{}, fmt.Errorf("%w: %w", errVerification, err)
 	}
 	return quote, nil
 }
 
-func (b *Browser) checkout(ctx context.Context, pair Pair, lines []Line, choices []Choice, quoted []Shipment, maxTotalCents int, action checkoutAction) (string, error) {
+func (b *Browser) checkout(ctx context.Context, pair *Pair, lines []Line, choices []Choice, quoted []Shipment, maxTotalCents int, action checkoutAction) (string, error) {
 	if !ValidLines(lines) || pair.Address == "" || pair.Card == "" || !ValidChoices(lines, choices) {
 		return "", errors.New("invalid order parameters")
 	}
@@ -890,7 +896,7 @@ func (b *Browser) checkout(ctx context.Context, pair Pair, lines []Line, choices
 	if err != nil {
 		return "", err
 	}
-	s := session{page: p, browser: b, pair: pair, lines: lines, choices: choices, quoted: quoted, maxTotalCents: maxTotalCents}
+	s := session{page: p, browser: b, pair: *pair, lines: lines, choices: choices, quoted: quoted, maxTotalCents: maxTotalCents, findAddress: action == quoteOnly}
 	defer s.close()
 	saved, err := s.cartSave(ctx)
 	if err != nil {
@@ -906,6 +912,7 @@ func (b *Browser) checkout(ctx context.Context, pair Pair, lines []Line, choices
 		return "", s.releaseCart(ctx, remembered, saved, err)
 	}
 	quote, err := s.review()
+	pair.Address = s.pair.Address
 	if err != nil {
 		return "", s.releaseCart(ctx, remembered, saved, err)
 	}
@@ -1101,9 +1108,24 @@ func (s *session) review() (string, error) {
 			return "", err
 		}
 		if action == editAction {
-			for _, suffix := range []string{"Choose", "Apply", "Verify"} {
-				if _, err := s.step(step + suffix); err != nil {
+			find := step == addressStep && s.findAddress
+			if find {
+				found, err := s.step("addressFind")
+				if errors.Is(err, errVerification) {
+					return "", fmt.Errorf("%w: %w", ErrAddressUnmatched, err)
+				}
+				if err != nil {
 					return "", err
+				}
+				s.pair.Address = found
+			}
+			for _, suffix := range []string{"Choose", "Apply", "Verify"} {
+				result, err := s.step(step + suffix)
+				if err != nil {
+					return "", err
+				}
+				if find && suffix == "Verify" && result != "ok" {
+					s.pair.Address = result
 				}
 			}
 		}

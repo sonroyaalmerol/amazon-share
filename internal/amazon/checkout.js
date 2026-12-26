@@ -441,10 +441,13 @@
 
     const canadianCheckout = /^\/checkout\/p\/[^/]+\/(address|pay|spc)$/.test(location.pathname)
     const normalizeAddress = label => label.replace(/, /g,' ').replace(/\s+/g,' ').trim()
-    const addressMatches = () => {
+    const selectedAddress = () => {
         const name = text(one('recipient'))
         check(/^Delivering to /.test(name))
-        return normalizeAddress(name.slice('Delivering to '.length)+' '+text(one('destination'))) === normalizeAddress(pair.address)
+        return normalizeAddress(name.slice('Delivering to '.length)+' '+text(one('destination')))
+    }
+    const addressMatches = () => {
+        return selectedAddress() === normalizeAddress(pair.address)
     }
     const network = () => {
         const parts = /^.*\b(Mastercard|Visa|American Express|Amex)®?(?: \D*)? (?:••••|ending in) (\d{4})$/i.exec(pair.card)
@@ -467,13 +470,37 @@
         check(choice.checkVisibility() && text(choice.closest('label')).toLowerCase() === brand+' ending in '+digits)
         return choice
     }
+    // Finds the single saved address that a loose description such as "Alex 32 main" fits.
+    const addressHint = label => {
+        const filler = new Set(['SA','KANG','KAY','NI','NG','NA','ANG','SI','TO','AT','THE','MY','PLEASE','PO','LANG','RA','ADDRESS','BALAY','BAHAY','HOUSE','HOME','PLACE','LOLA','LOLO','UNIT','APT'])
+        const plain = value => value.normalize('NFD').replace(/\p{M}/gu,'').toUpperCase()
+        const split = value => plain(value).split(/[^\p{L}\p{N}]+/u).filter(Boolean)
+        const wanted = split(label).filter(word => !filler.has(word) && !/^\p{L}$/u.test(word))
+        const fits = (saved, loose) => {
+            const words = split(saved)
+            const joined = words.join('')
+            return wanted.length > 0 && wanted.every(word => words.includes(word) ||
+                /\d/.test(word) && /\p{L}/u.test(word) && word.length > 4 && joined.includes(word) ||
+                loose && !/\d/.test(word) && words.some(other => other.length > 1 && !/\d/.test(other) && (other.startsWith(word) || word.startsWith(other))))
+        }
+        return addresses => {
+            const same = addresses.filter(saved => plain(normalizeAddress(saved)) === plain(normalizeAddress(label)))
+            if (same.length) return same
+            const strict = addresses.filter(saved => fits(saved, false))
+            return strict.length ? strict : addresses.filter(saved => fits(saved, true))
+        }
+    }
+    if (step === 'addressFind' && !canadianCheckout) return pair.address
     if (canadianCheckout && step.startsWith(addressStep)) {
         if (step === addressStep || step === addressVerify) {
             if (!one('destination')) {
                 return step === addressStep && location.pathname.endsWith('/address') ? edit : ''
             }
             if (addressMatches()) return 'ok'
-            if (step === addressVerify) return ''
+            if (step === addressVerify) {
+                const selected = selectedAddress()
+                return state.findAddress && selected.toUpperCase() === normalizeAddress(pair.address).toUpperCase() ? selected : ''
+            }
             const change = document.querySelector('#checkout-delivery-address-panel a.expand-panel-button')
             check(text(change) === changeLabel)
             click(change)
@@ -486,12 +513,25 @@
             return ''
         }
         const choices = [...document.querySelectorAll('#shipping-address-selection-panel input[name=destinationSubmissionUrl]')]
-        const matches = choices.filter(r => {
+        const choiceAddress = r => {
             const fields = r.closest('label').querySelector('.destination-data-alignment')?.children
-            if (!fields || fields.length < 2) return false
-            const address = normalizeAddress(fields[0].textContent.trim()+' '+fields[1].textContent.trim())
-            return address.toUpperCase() === normalizeAddress(pair.address).toUpperCase()
-        })
+            if (!fields || fields.length < 2) return ''
+            return normalizeAddress(fields[0].textContent.trim()+' '+fields[1].textContent.trim())
+        }
+        if (step === 'addressFind') {
+            const saved = choices.map(choiceAddress)
+            if (!saved.length || saved.includes('')) return ''
+            // Entries can still be loading, so judge the list only once it stays the same.
+            const now = Date.now()
+            const list = saved.join('\n')
+            if (window.addressList?.list !== list) window.addressList = {list, at: now}
+            const remaining = window.addressList.at + 1500 - now
+            if (remaining > 0) return wakeAfter(remaining)
+            const found = addressHint(pair.address)(saved)
+            check(found.length === 1)
+            return found[0]
+        }
+        const matches = choices.filter(r => choiceAddress(r).toUpperCase() === normalizeAddress(pair.address).toUpperCase())
         check(matches.length <= 1)
         if (!matches.length) return ''
         const choice = matches[0]

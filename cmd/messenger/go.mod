@@ -7,6 +7,7 @@ require (
 	github.com/rs/zerolog v1.35.1
 	go.mau.fi/mautrix-meta v0.2612.0
 	go.mau.fi/whatsmeow v0.0.0-20261216125811-64f1e9c15737
+	golang.org/x/image v0.49.0
 )
 
 require (

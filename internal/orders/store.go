@@ -80,6 +80,7 @@ type order struct {
 	Tracking amazon.Tracking `json:"tracking,omitempty"`
 	Quote    *quote          `json:"quote,omitempty"`
 	Status   string          `json:"status"`
+	Problem  string          `json:"problem,omitempty"`
 	Created  time.Time       `json:"created_at"`
 	Updated  time.Time       `json:"updated_at"`
 }

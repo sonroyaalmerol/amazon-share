@@ -29,7 +29,7 @@ var stepHints = map[step]string{
 	askOrder:    hintNumber,
 	askPrice:    hintYes,
 	askResume:   hintYes,
-	askAddress:  "Please reply with a number from the list, or type the full address exactly as it's saved on Amazon.",
+	askAddress:  "Who is it for, or what street? I'll find the saved address on Amazon.",
 	askReview:   "Reply STATUS to see your order again, or CANCEL to stop.",
 }
 
@@ -102,10 +102,20 @@ func asksChoices(words string) bool {
 }
 
 func typedAddress(text string) bool {
-	words := strings.Fields(strings.ToLower(text))
-	if len(words) < 3 || strings.Contains(text, "?") || strings.Contains(text, "/") || !strings.ContainsAny(text, "0123456789") {
+	plain := plainWords(text)
+	short := casualWords(plain)
+	if len(plain) < 3 || strings.Contains(text, "?") || strings.Contains(text, "/") || greeting(text) ||
+		saysYes(short) || saysNo(short) || saysLater(short) || numberWords[short] > 0 {
 		return false
 	}
+	switch short {
+	case "more", "dugang", "iba pa", "uban pa":
+		return false
+	}
+	if _, err := strconv.Atoi(short); err == nil {
+		return false
+	}
+	words := strings.Fields(plain)
 	switch words[0] {
 	case "ask", "chat", "language", "help", "ping":
 		return false
