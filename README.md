@@ -37,14 +37,71 @@ curl -sS -H "Authorization: Bearer $TOKEN" "$base/events?after=0"
 | Request | Result |
 | --- | --- |
 | `POST /v1/orders` | Creates a `quoting` order (201). Repeating the same key, lines and address returns the existing record (200) and ignores `delivery`. A different payload for that key, including a different address or reordered lines, conflicts (409). |
+| `GET /v1/capabilities` | Returns the live setting, catalog configuration, currency and limits. |
+| `POST /v1/orders/{id}/selection` | Replaces items and address on a pending order and requests a fresh quote (202). |
 | `POST /v1/products/options` | Reads the product page and returns variants, customization fields and `ready` for an item, without touching the cart. |
-| `POST /v1/orders/{id}/delivery` | Sets `delivery` on a pending order, clears its quote and returns the order at `quoting` (202). An empty list clears the stored choices. A non-pending order conflicts (409). Invalid choices return 400. A choice that matches no shipment of the order makes the order `failed`. Works while `live` is false. |
+| `POST /v1/orders/{id}/delivery` | Sets `delivery` on a pending order, clears its quote and returns the order at `quoting` (202). An empty list clears the stored choices. A non-pending order conflicts (409). Invalid choices return 400. An optional `quote` ID must match the current quote (409). Works while `live` is false. |
 | `POST /v1/orders/{id}/confirm` | Sends `{"quote":"<id>"}` with the current quote ID. Moves a pending order to `queued` in live mode (202). A missing or different quote ID conflicts (409). An expired order conflicts (409). Other non-pending orders return the current record (200). Disabled mode returns 403. |
 | `GET /v1/orders` | Returns `{"orders":[...]}` for this card, newest first. |
 | `GET /v1/orders/{id}` | Returns one order. Unknown ID and other cards' orders both return 404. |
 | `GET /v1/events?after=0` | Returns `{"events":[{"cursor":1,"order":{...}}]}` with up to 100 changes after the supplied cursor. |
 
-Orders have `id`, `items`, `delivery`, `address`, `quote`, `status`, `created_at` and `updated_at`. A request to create an order takes `items`, `address` and optional `delivery`. `items` holds 1 to 10 lines, each with `asin`, `variant`, `customization`, `accept_customization_terms` and `quantity` (1 to 10). Each ASIN appears once. `address` is the full saved label including recipient and unit, with whitespace collapsed. An address that is not saved on the Amazon account fails checkout, and the service adds no address. `delivery` holds choices that match the order's ASINs: each has `asins`, `label` and `price_cents` for one shipment, as returned in a quote. A shipment with no named choice keeps Amazon's preselection. `variant` maps each option name to its value for that ASIN, as in `examples/shirts.json`. `customization` maps each customization label to a value, as in `examples/hat.json`, and needs `accept_customization_terms` set to true. Text fields and selectable options are supported. A file upload field is unsupported, and the options endpoint reports it in `unsupported`. Call `POST /v1/products/options` with the item fields before creating an order for a variant or customizable item. The response lists `asin`, `title`, `variants`, `customizable`, `fields`, `ready` and `unsupported`. It lists `fields` only when the item sets `accept_customization_terms` to true. Each field has `label`, `type`, `required`, `values`, `selected` and `max_length`. Use a stable idempotency key for each intended purchase, with 1 to 128 ASCII letters, digits or `._:-`. Retry a lost response with the same key. Use the ten-character uppercase ASIN of the exact variant. There is no seller filter. After creation the worker quotes the order from the shared cart and sets it `pending` with `quote`. A quote holds `id`, `expires_at`, `total_cents`, `shipping_cents` and `shipments`. `shipping_cents` is the net shipping charge after any shipping discount. Each shipment holds `asins`, the offered `options` with `label` and `price_cents`, and the `selected` option. A shipment with no offered choice has an empty `label` and a zero `price_cents`. Pass the quote's `id` to the confirm endpoint. A missing, different or expired quote ID fails, and a delivery change through `/delivery` creates a new quote ID. A confirmed order buys the quoted lines and delivery at a total no higher than the quoted total. The checkout total must be a positive CAD amount. Show the quote to the person and get explicit confirmation before calling the confirm endpoint. The bot holds the authority to do both steps.
+### Discover and choose a product
+
+Call `GET /v1/capabilities` with the member token before showing checkout controls. The response gives `live`, `product_options`, `currency`, `max_lines`, `max_quantity`, `max_address_bytes` and `quote_lifetime_seconds`. A configured catalog can still be busy (503). An unverifiable product or selection returns 422.
+
+1. Send `{"asin":"B012345678"}` to `POST /v1/products/options`. Use the exact ten-character uppercase ASIN. Discovery uses a separate signed-out profile.
+2. Choose an entry in `variants`, keyed by ASIN. Send that ASIN and its full map as `variant` to check the selected product, as in [shirts.json](examples/shirts.json). Recheck each variant for availability and price. When present, `quantities` lists enabled numeric choices within the service limit on the product page. Checkout verifies the requested quantity.
+3. If `customizable` is true, get consent before sending `accept_customization_terms: true`. The response then includes `fields` with `label`, `type`, `required` and, where applicable, `values`, `selected` and `max_length`. Send a `customization` map from labels to text or enabled choices, including defaults you intend to keep. See [hat.json](examples/hat.json). Repeat discovery to check dependent fields and `ready`. Check `unsupported` for problems such as file uploads.
+
+Along with `asin` and `title`, the response can include the following fields when the page supplies them.
+
+| Data | Fields |
+| --- | --- |
+| Product | `byline`, `categories`, `images`, `description`, `features`, `specifications` |
+| Reviews | `rating` out of five and `rating_count` |
+| Current offer | `price`, `price_cents`, `list_price`, `availability`, `seller`, `ships_from`, `delivery`, `returns` |
+
+Product prices precede customization. Price ranges retain their display text and omit `price_cents`. The signed-in checkout can show different prices and delivery. Seller information is descriptive. The API uses the standard offer and the member's assigned card.
+
+### Create or revise an order
+
+Send `items`, `address` and optionally `delivery` to `POST /v1/orders`. Use a stable `Idempotency-Key` of 1 to 128 ASCII letters, digits or `._:-` per intended purchase. Retry a lost response with the original key, items and address. After an edit, replaying the original request returns the current order.
+
+An order takes 1 to 10 distinct ASINs. Each line combines the product request with `quantity` from 1 to 10. Supply the full saved address label including recipient and unit. The service collapses whitespace and never adds an address. Orders include `id`, `status`, `created_at`, `updated_at`, the current request and, when available, `quote` and `tracking`.
+
+To replace the items or address while pending, send the entire selection to `POST /v1/orders/{id}/selection` with the current quote ID. For example,
+
+```json
+{
+  "quote": "CURRENT_QUOTE_ID",
+  "address": "FULL SAVED LABEL",
+  "items": [{"asin": "B012345678", "quantity": 2}]
+}
+```
+
+This clears prior delivery choices because shipment groups can change. Wait for a fresh pending quote before choosing delivery or confirming. A malformed selection returns 400. A stale quote or non-pending order returns 409.
+
+### Review costs and select delivery
+
+A quote includes `id`, `expires_at`, `total_cents`, `shipping_cents` and `shipments`. All amounts are in CAD cents. Shipping is net of shipping discounts. The optional `items` list identifies each reviewed ASIN and quantity with `title`, `seller` and displayed `price_cents` when identifiable. The optional `breakdown` preserves recognized checkout rows in page order, including taxes, fees, discounts and the total. Each row has a `label` and signed `amount_cents`, or null for an unparsed value. Use `total_cents` directly. Summing rows would double-count the total.
+
+Each shipment lists `asins`, `options` and `selected`. Copy the entire shipment's ASIN set and the exact option label and price to `POST /v1/orders/{id}/delivery`. Include the quote ID to guard against stale edits. For example,
+
+```json
+{
+  "quote": "CURRENT_QUOTE_ID",
+  "delivery": [{"asins": ["B012345678"], "label": "Monday", "price_cents": 599}]
+}
+```
+
+Omit shipments to use Amazon's defaults. Skip shipments with no options and an empty selected label. An empty array resets all choices. Invalid options leave a pending quote intact. If Amazon changes the choices during a requote, the order can still fail.
+
+Show the fresh quote and get explicit confirmation before sending its ID to the confirm endpoint. The bot holds the authority to do both steps. Checkout requires a positive CAD total no higher than the confirmed total and verifies the quoted lines and delivery.
+
+### Follow a purchase
+
+After verification, `tracking` lists each shipment's `status` and any recognized `timing` text, such as `tomorrow`, as seen when the order was updated. The list follows the order details page. Its positions do not identify quote shipments. Changes to shipment details generate events even if the overall status stays the same. A mix of delivered and cancelled shipments ends tracking as `partially_delivered`.
 
 Poll the event feed separately per card. Start at zero, deliver changes in order and persist the last processed cursor after delivery. Deduplicate by card and cursor across retries. The server does not contact messaging platforms. It tracks purchases it placed or reconciled, with no general access to the account's order history.
 
@@ -67,12 +124,12 @@ Other activity on the shared account can still interfere with a checkout:
 - A customized item whose cart quantity cannot be raised to the ordered quantity fails checkout.
 - A delivery label that shows a relative date, such as `Tomorrow`, can change overnight. A confirmed quote then fails closed and the order goes to `review`.
 - An order that produces several Amazon order numbers fails confirmation and goes to `review`.
-- Shipments whose tracking states differ leave the last verified state unchanged.
+- Mixed active shipment states retain the previous overall status, initially `ordered`.
 - Account-wide address or payment changes during checkout fail the review.
 
 ## Recovery
 
-The worker serializes browser access. It wakes for new work, the next quote expiry or a scheduled tracking check. A busy browser can delay the recorded expiry, so confirmation and purchase also check the deadline. An order starts at `quoting` and moves to `pending` with a quote, or to `failed` when the quote fails. A quote expires after 15 minutes from the quote time and sets the order to `expired`. An order that is still `quoting` also expires 15 minutes after its last update. A confirmed order progresses through `queued` and `placing`. Tracking states include `ordered`, `arriving`, `shipped`, `out_for_delivery`, `delayed`, `delivered` and `cancelled`. Live tracking checks active orders about every 15 minutes. Treat status as the last verified observation.
+The worker serializes browser access. It wakes for new work, the next quote expiry or a scheduled tracking check. A busy browser can delay the recorded expiry, so confirmation and purchase also check the deadline. An order starts at `quoting` and moves to `pending` with a quote, or to `failed` when the quote fails. A quote expires after 15 minutes from the quote time and sets the order to `expired`. An order that is still `quoting` also expires 15 minutes after its last update. A confirmed order progresses through `queued` and `placing`. Tracking states include `ordered`, `arriving`, `shipped`, `out_for_delivery`, `delayed`, `delivered`, `cancelled` and `partially_delivered`. Live tracking checks active orders about every 15 minutes. Treat status as the last verified observation.
 
 When a checkout, quote or preview fails before submission, the adapter deletes the order's own units from the active cart. It restores the ticks of other cart items. It verifies that none of those units remains before it returns the error. After a submission attempt, it does not delete the order's units, but still restores the ticks of other cart items. If a cleanup fails, the adapter reports that the cart still holds the ASIN. If checkout fails or the process dies during submission, the order enters `review`. **Do not create a replacement order yet.** Stop the service. Inspect the shared cart and Amazon order history. Verify the items, recipient, card, amount and time. Clear any leftover item. Use exactly one of these owner commands, then restart.
 
