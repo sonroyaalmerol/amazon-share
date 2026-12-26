@@ -86,7 +86,4 @@ func TestShortLinkIsolation(t *testing.T) {
 			t.Errorf("accepted %q", text)
 		}
 	}
-	if got := c.handle(t.Context(), "https://a.co/d/abc https://amazon.ca/dp/B012345678", "id"); !strings.Contains(got, "one link") {
-		t.Fatal(got)
-	}
 }

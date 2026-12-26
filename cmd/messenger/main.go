@@ -9,7 +9,6 @@ import (
 	"io"
 	"os"
 	"os/signal"
-	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -198,8 +197,7 @@ func listen(ctx context.Context, client *whatsmeow.Client, cfg config, report fu
 	notify := orderNotifications(chats, reply)
 	updates := time.NewTicker(10 * time.Second)
 	defer updates.Stop()
-	var recent [128]string
-	index := 0
+	var inbox inbox
 	for {
 		select {
 		case <-ctx.Done():
@@ -211,33 +209,35 @@ func listen(ctx context.Context, client *whatsmeow.Client, cfg config, report fu
 				fmt.Fprintln(os.Stderr, "Messenger update failed. Will retry.")
 			}
 		case req := <-queue:
-			key := req.to.User + ":" + req.id
-			if slices.Contains(recent[:], key) {
-				continue
+			inbox.add(req)
+			for ctx.Err() == nil {
+				inbox.drain(queue)
+				req, ok := inbox.next()
+				if !ok {
+					break
+				}
+				chat := chats[req.to.User]
+				if chat == nil {
+					chat = &conversation{agent: agent, client: catalogClient, db: tracking, sender: req.to.User, token: req.token}
+					if err := chat.loadLanguage(ctx); err != nil {
+						return errors.New("cannot load Messenger language")
+					}
+					if err := chat.loadChat(ctx); err != nil {
+						return errors.New("cannot load Messenger chat setting")
+					}
+					chats[req.to.User] = chat
+				}
+				withTyping(ctx, client, req.to, func() {
+					answer := chat.handle(ctx, req.text, req.id)
+					if answer == "" {
+						return
+					}
+					if reply(ctx, req.to.User, answer) != nil {
+						chat.reviewed = nil
+						fmt.Fprintln(os.Stderr, "Messenger reply failed.")
+					}
+				})
 			}
-			recent[index] = key
-			index = (index + 1) % len(recent)
-			chat := chats[req.to.User]
-			if chat == nil {
-				chat = &conversation{agent: agent, client: catalogClient, db: tracking, sender: req.to.User, token: req.token}
-				if err := chat.loadLanguage(ctx); err != nil {
-					return errors.New("cannot load Messenger language")
-				}
-				if err := chat.loadChat(ctx); err != nil {
-					return errors.New("cannot load Messenger chat setting")
-				}
-				chats[req.to.User] = chat
-			}
-			withTyping(ctx, client, req.to, func() {
-				answer := chat.handle(ctx, req.text, req.id)
-				if answer == "" {
-					return
-				}
-				if reply(ctx, req.to.User, answer) != nil {
-					chat.reviewed = nil
-					fmt.Fprintln(os.Stderr, "Messenger reply failed.")
-				}
-			})
 		}
 	}
 }

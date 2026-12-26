@@ -210,6 +210,9 @@ func (q *quote) delivery(arg string) ([]choice, bool) {
 }
 
 func (c *conversation) action(ctx context.Context, cmd, arg string) string {
+	if cmd == "cancel" {
+		c.queue = nil
+	}
 	if cmd == "cancel" && c.active == "" {
 		c.clearDraft()
 		return c.lang.text("Okay, your cart is empty now. Nothing was bought.")
@@ -279,6 +282,7 @@ func (c *conversation) action(ctx context.Context, cmd, arg string) string {
 		return c.lang.text("Okay, it's cancelled. Nothing was bought.")
 	}
 	if cmd == "confirm" {
+		c.queue = nil
 		c.remember(ctx, "Confirmed the purchase of the order under review")
 		if result.Status != "pending" && result.Status != "quoting" {
 			c.active, c.step = "", ""

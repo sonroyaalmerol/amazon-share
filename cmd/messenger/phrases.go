@@ -30,7 +30,7 @@ var phrases = []phrase{
 	{introduction, "Hi! Si Rem ito, ang mini dachshund na taga-order sa Amazon 🐾", "Hi! Si Rem ni, ang mini dachshund nga tig-order sa Amazon 🐾"},
 	{hello, "Hi! Si Rem ito 🐾", "Hi! Si Rem ni 🐾"},
 	{help, `Ganito lang:
-1. Send mo sa akin yung Amazon link.
+1. Send mo sa akin yung mga Amazon link, puwedeng sabay-sabay.
 2. Tatanungin ko kung ilan at saan ide-deliver.
 3. Ipapakita ko yung total.
 Hindi ko ito bibilhin hangga't hindi ka nag-o-okay.
@@ -40,7 +40,7 @@ CART para makita yung cart mo
 ORDERS para makita yung mga order mo
 CANCEL kung ayaw mo na`,
 		`Ingon ani lang:
-1. I-send nako ang Amazon link.
+1. I-send nako ang mga Amazon link, pwede dungan.
 2. Mangutana ko kung pila kabuok ug asa i-deliver.
 3. Ipakita nako ang total.
 Dili nako ni paliton hangtod dili ka mo-okay.
@@ -166,7 +166,18 @@ CANCEL kung ayaw na nimo`},
 	{"I'm not sure that went through. Reply YES to check. Please don't order it again yet.", "Hindi ako sure kung natuloy. Check natin? Huwag mo munang i-order ulit ha.", "Dili ko sure kung nadayon. Ato ning i-check? Ayaw una i-order balik ha."},
 	{"Okay, it's cancelled. Nothing was bought.", "Okay, cancelled na. Walang nabili.", "Okay, cancelled na. Walay napalit."},
 	{"Thank you! I'm placing your order now.", "Yay, salamat! Ino-order ko na.", "Yay, salamat! I-order na nako."},
-	{"Please send me one link at a time.", "Isa-isang link lang muna ha.", "Usa-usa lang ang link ha."},
+	{"Here's what I found:", "Ito yung mga nakita ko:", "Mao ni akong nakit-an:"},
+	{"How many of each? Reply 1 for one of each, or send a number for each item, like %s. Use 0 to skip one.", "Ilan sa bawat isa? Reply ka ng 1 kung tig-iisa, o isang number sa bawat item, like %s. 0 kung ayaw mo ng isa.", "Pila sa matag usa? Reply og 1 kung tag-usa, o usa ka number sa matag item, like %s. 0 kung dili nimo gusto ang usa."},
+	{"How many of each? One number per item, in order. Use 0 to skip one.", "Ilan sa bawat isa? Isang number bawat item, sunod-sunod. 0 kung ayaw mo ng isa.", "Pila sa matag usa? Usa ka number matag item, sunod-sunod. 0 kung dili nimo gusto ang usa."},
+	{"I need one number for each of the %d items, like %s. Use 0 to skip one.", "Kailangan ko ng isang number para sa bawat isa sa %d items, like %s. 0 kung ayaw mo ng isa.", "Kinahanglan nako og usa ka number para sa matag usa sa %d ka items, like %s. 0 kung dili nimo gusto ang usa."},
+	{"Want another color, size or style? Reply CHOICES %d.", "Gusto mo ng ibang kulay, size o style? Reply ka ng CHOICES %d.", "Gusto nimo og laing kolor, size o style? Reply lang og CHOICES %d."},
+	{"Which item? You can get other choices for number %s. For example, reply CHOICES %d.", "Alin doon? May ibang pagpipilian ang number %s. Halimbawa, reply ka ng CHOICES %d.", "Asa ana? Naay laing kapilian ang number %s. Pananglitan, reply lang og CHOICES %d."},
+	{"These come in only one style.", "Iisa lang ang style ng mga ito.", "Usa ra ang style ani nila."},
+	{"Got it, I'm adding these:", "Sige, idadagdag ko ito:", "Sige, idugang nako ni:"},
+	{"Okay, I won't add those.", "Okay, hindi ko na idadagdag iyon.", "Okay, dili na lang nako idugang to."},
+	{"Okay, skipping that one.", "Okay, skip natin iyon.", "Okay, skip nato to."},
+	{"Sorry, I can't order this one for you: %s", "Sorry, hindi ko ito ma-order para sa iyo: %s", "Sorry, dili nako ni ma-order para nimo: %s"},
+	{"I couldn't open these links: number %s. Please check them and send them again.", "Hindi ko mabuksan ang mga link na ito: number %s. Paki-check tapos send mo ulit.", "Wala nako maablihi kini nga mga link: number %s. I-check lang dayon i-send balik."},
 	{"Sorry, that link didn't work. Please open the product on Amazon and share it with me again.", "Sorry, hindi gumana yung link. Buksan mo sa Amazon tapos i-share mo ulit sa akin.", "Sorry, wala mogana ang link. Ablihi sa Amazon, dayon i-share balik nako."},
 	{"Okay, I won't add it. Send me another link any time.", "Okay, huwag na lang iyon. Send ka lang ng link kapag may iba kang gusto.", "Okay, ayaw na lang to. Send lang og link kung naa kay laing gusto."},
 	{"Okay, nothing was bought. Your cart is saved. Reply CART when you're ready.", "Okay, hindi muna. Nasa cart mo pa rin naman. Reply ka lang ng CART kapag ready ka na.", "Okay, dili lang una. Naa ra man gihapon sa imong cart. Reply lang og CART kung ready na ka."},

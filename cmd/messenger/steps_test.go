@@ -33,7 +33,7 @@ func TestCasualAnswers(t *testing.T) {
 		{askQuantity, "na", ""},
 	} {
 		c := conversation{step: tc.step, lang: cebuano}
-		if got, _ := c.answer(tc.input); got != tc.want {
+		if got, _ := c.answer(t.Context(), tc.input); got != tc.want {
 			t.Errorf("%s: %q became %q, expected %q", tc.step, tc.input, got, tc.want)
 		}
 	}

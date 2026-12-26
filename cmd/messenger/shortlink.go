@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 )
@@ -65,7 +66,7 @@ func (c *conversation) sharedProduct(ctx context.Context, text string) (string, 
 	if len(words) == 0 || privateCommand(words[0]) {
 		return "", false
 	}
-	var link string
+	var links []string
 	for _, word := range words {
 		url := shortURL(word)
 		if url == "" {
@@ -75,15 +76,18 @@ func (c *conversation) sharedProduct(ctx context.Context, text string) (string, 
 				continue
 			}
 		}
-		if link != "" && link != url {
-			c.product = productSelection{lang: c.lang}
-			return c.lang.text("Please send me one link at a time."), true
+		if !slices.Contains(links, url) {
+			links = append(links, url)
 		}
-		link = url
 	}
-	if link == "" {
+	if len(links) == 0 {
 		return "", false
 	}
+	asking := (c.step == askQuantity || c.step == askChoice) && c.product.unavailable() == "" && links[0] != "asin "+c.product.Item.ASIN
+	if len(links) > 1 || len(c.queue) > 0 || asking {
+		return c.collect(ctx, links), true
+	}
+	link := links[0]
 	if strings.HasPrefix(link, "asin ") {
 		if strings.HasPrefix(strings.ToLower(text), "ask ") {
 			return "", false

@@ -54,6 +54,7 @@ var (
 		"variants":  pageArgument,
 		"options":   regexp.MustCompile("^" + listNumber + "(?: " + listNumber + ")?$"),
 		"pick":      regexp.MustCompile("^(?:0|" + cartNumber + `)(?: [^\pC]{1,512})?$`),
+		"each":      regexp.MustCompile("^(?:0|" + cartNumber + ")(?: (?:0|" + cartNumber + ")){1,9}$"),
 		"qty":       regexp.MustCompile("^" + cartNumber + " " + cartNumber + "$"),
 		"add":       quantityArgument,
 		"remove":    quantityArgument,
@@ -99,6 +100,16 @@ func (i shoppingIntent) choices() (int, []string) {
 		}
 	}
 	return quantity, choices
+}
+
+// counts reads an each argument such as "2 0 1".
+func (i shoppingIntent) counts() []int {
+	var counts []int
+	for _, word := range strings.Fields(i.Argument) {
+		n, _ := strconv.Atoi(word)
+		counts = append(counts, n)
+	}
+	return counts
 }
 
 func groundedASIN(input, arg string) string {

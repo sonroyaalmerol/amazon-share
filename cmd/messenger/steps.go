@@ -11,6 +11,7 @@ type step string
 
 const (
 	askQuantity step = "quantity"
+	askEach     step = "how many of each listed product"
 	askChoice   step = "choice"
 	askAddress  step = "address"
 	askPrice    step = "price"
@@ -28,6 +29,7 @@ const (
 
 var stepHints = map[step]string{
 	askQuantity: hintNumber,
+	askEach:     "How many of each? One number per item, in order. Use 0 to skip one.",
 	askChoice:   hintNumber,
 	askOrder:    hintNumber,
 	askPrice:    hintYes,
@@ -59,6 +61,8 @@ func (c *conversation) nudge(ctx context.Context) string {
 	switch c.step {
 	case askQuantity:
 		return c.lang.text("How many do you want?")
+	case askEach:
+		return c.each()
 	case askChoice:
 		return c.lang.text("Which one do you want?") + " " + c.lang.text("Just send me the number.")
 	case askAddress:
@@ -176,7 +180,7 @@ func typedAddress(text string) bool {
 	return !shoppingCommands[words[0]]
 }
 
-func (c *conversation) answer(text string) (command, reply string) {
+func (c *conversation) answer(ctx context.Context, text string) (command, reply string) {
 	plain := plainWords(text)
 	words := casualWords(plain)
 	n, err := strconv.Atoi(words)
@@ -207,6 +211,9 @@ func (c *conversation) answer(text string) (command, reply string) {
 		case saysNo(words) || saysLater(words):
 			c.step = ""
 			c.product = productSelection{lang: c.lang}
+			if len(c.queue) > 0 {
+				return "", c.lang.text("Okay, skipping that one.") + "\n\n" + c.question(ctx)
+			}
 			return "", c.lang.text("Okay, I won't add it. Send me another link any time.")
 		}
 	case askChoice:

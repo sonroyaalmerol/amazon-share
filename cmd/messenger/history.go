@@ -88,6 +88,6 @@ func (c *conversation) state() string {
 	if err != nil {
 		selected = nil
 	}
-	return fmt.Sprintf("State: Product selected: %t. Selected options: %s. Cart lines: %d. Address set: %t. Reviewing quote: %t. Current question: %s. Reply language: %s.",
-		c.product.Item.ASIN != "", selected, len(c.draft.Items), c.draft.Address != "", c.reviewed != nil, cmp.Or(string(c.step), "none"), c.lang.name())
+	return fmt.Sprintf("State: Product selected: %t. Selected options: %s. Cart lines: %d. Address set: %t. Reviewing quote: %t. Current question: %s. Reply language: %s.%s",
+		c.product.Item.ASIN != "", selected, len(c.draft.Items), c.draft.Address != "", c.reviewed != nil, cmp.Or(string(c.step), "none"), c.lang.name(), c.waitingProducts())
 }

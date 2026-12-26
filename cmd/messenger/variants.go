@@ -217,10 +217,15 @@ var variants = map[string]alternatives{
 		[]string{"Wala pa yung presyo ni Amazon, hinihintay ko pa.", "Ang tagal ni Amazon, wala pang presyo."},
 		[]string{"Wala pa ang presyo ni Amazon, gihulat pa nako.", "Dugaya ni Amazon oy, wala pay presyo."},
 	},
-	"Please send me one link at a time.": {
-		[]string{"One link at a time please, I've only got four paws 🐾"},
-		[]string{"Isa-isang link lang, apat lang ang paa ko 🐾"},
-		[]string{"Usa-usa lang ang link, upat ra akong tiil 🐾"},
+	"Here's what I found:": {
+		[]string{"Ooh, a shopping spree! Here's the list:", "Here you go 🐾"},
+		[]string{"Uy, ang dami! Ito yung listahan:", "Heto na 🐾"},
+		[]string{"Uy, daghana! Mao ni ang lista:", "Ania na 🐾"},
+	},
+	"Got it, I'm adding these:": {
+		[]string{"Okay, these are going in:", "Sure, adding these:"},
+		[]string{"Okay, isasama ko ito:"},
+		[]string{"Okay, iapil nako ni:"},
 	},
 	"Okay, I won't add it. Send me another link any time.": {
 		[]string{"No problem, we'll skip it. Send me another link whenever you like.", "Alright, not that one. Got another link?"},

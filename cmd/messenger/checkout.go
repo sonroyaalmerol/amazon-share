@@ -94,6 +94,7 @@ type conversation struct {
 	live          bool
 	step          step
 	nudged        step
+	queue         []productSelection
 	wanted        int
 	more          string
 	orders        []string
@@ -101,7 +102,7 @@ type conversation struct {
 }
 
 const help = `Here's how it works:
-1. Send me an Amazon link.
+1. Send me your Amazon links, one or several at once.
 2. I'll ask how many you want and where to send it.
 3. I'll show you the full price.
 Nothing is bought until you say so.
@@ -132,7 +133,10 @@ func (c *conversation) handle(ctx context.Context, text, messageID string) strin
 		if reply := c.chooseLanguage(ctx, text); reply != "" {
 			return reply
 		}
-		command, reply := c.answer(text)
+		if reply, ok := c.answerEach(ctx, text, messageID); ok {
+			return reply
+		}
+		command, reply := c.answer(ctx, text)
 		if reply != "" {
 			return reply
 		}
@@ -357,24 +361,9 @@ func (c *conversation) change(ctx context.Context, cmd, arg, messageID string) s
 		if arg == "" {
 			n = 1
 		}
-		for i, l := range items {
-			if l.ASIN == c.product.Item.ASIN {
-				items[i].Quantity = n
-				return c.added(ctx, n, messageID)
-			}
+		if !c.put(c.product, n) {
+			return c.lang.text(cartFull)
 		}
-		if len(items) >= 10 {
-			return c.lang.text("Your cart is full! 10 different items is all I can carry.")
-		}
-		if c.titles == nil {
-			c.titles = map[string]string{}
-		}
-		c.titles[c.product.Item.ASIN] = c.product.Product.Title
-		if c.images == nil {
-			c.images = map[string]string{}
-		}
-		c.images[c.product.Item.ASIN] = c.product.Product.photo()
-		c.draft.Items = append(items, line{c.product.Item, n})
 		return c.added(ctx, n, messageID)
 	case "qty", "remove":
 		index, count, _ := strings.Cut(arg, " ")
@@ -398,7 +387,7 @@ func (c *conversation) change(ctx context.Context, cmd, arg, messageID string) s
 	}
 	c.key = ""
 	if len(c.draft.Items) == 0 {
-		if cmd == "address" {
+		if cmd == "address" && len(c.queue) == 0 {
 			return c.lang.text("Got it. Now send me an Amazon link for what you want.")
 		}
 		return c.cart(ctx, false)
@@ -409,21 +398,47 @@ func (c *conversation) change(ctx context.Context, cmd, arg, messageID string) s
 	return c.lines() + "\n\n" + c.question(ctx)
 }
 
+// put adds a product to the cart or changes its quantity there. It reports
+// false when the cart is full.
+func (c *conversation) put(p productSelection, n int) bool {
+	c.key = ""
+	for i, l := range c.draft.Items {
+		if l.ASIN == p.Item.ASIN {
+			c.draft.Items[i].Quantity = n
+			return true
+		}
+	}
+	if len(c.draft.Items) >= maxItems {
+		return false
+	}
+	if c.titles == nil {
+		c.titles = map[string]string{}
+	}
+	c.titles[p.Item.ASIN] = p.Product.Title
+	if c.images == nil {
+		c.images = map[string]string{}
+	}
+	c.images[p.Item.ASIN] = p.Product.photo()
+	c.draft.Items = append(c.draft.Items, line{p.Item, n})
+	return true
+}
+
 // added confirms only the new item and moves on to what is still unknown.
 func (c *conversation) added(ctx context.Context, n int, messageID string) string {
 	c.wanted = 0
-	c.key = ""
-	c.rememberItem(ctx, n)
-	ack := c.lang.format("Got it, %s.", line{c.product.Item, n}.describe(c.product.Product.Title))
+	c.rememberItem(ctx, c.product, n)
+	return c.proceed(ctx, c.lang.format("Got it, %s.", line{c.product.Item, n}.describe(c.product.Product.Title)), " ", messageID)
+}
+
+func (c *conversation) proceed(ctx context.Context, ack, gap, messageID string) string {
 	// Without a message ID the model chose this, so a new total still needs a yes.
-	if c.editing != "" && messageID != "" {
-		return ack + " " + c.checkout(ctx, messageID)
+	if c.editing != "" && messageID != "" && len(c.queue) == 0 {
+		return ack + gap + c.checkout(ctx, messageID)
 	}
 	return ack + "\n\n" + c.question(ctx)
 }
 
-func (c *conversation) rememberItem(ctx context.Context, quantity int) {
-	p := c.product
+func (c *conversation) rememberItem(ctx context.Context, p productSelection, quantity int) {
 	c.remember(ctx, "Put %d in the cart: %s (%s), ASIN %s", quantity, shortTitle(p.Product.Title, 90), choiceLabel(p.Item.Variant), p.Item.ASIN)
 }
 
@@ -431,6 +446,9 @@ func (c *conversation) rememberItem(ctx context.Context, quantity int) {
 func (c *conversation) cart(ctx context.Context, manage bool) string {
 	if c.active != "" && c.editing == "" {
 		return c.status(ctx, "")
+	}
+	if len(c.draft.Items) == 0 && len(c.queue) > 0 {
+		return c.next()
 	}
 	if len(c.draft.Items) == 0 {
 		return c.lang.text("Your cart is empty. Send me an Amazon link to add something.")
@@ -456,6 +474,9 @@ func (c *conversation) lines() string {
 
 // question asks for the one thing still missing before the total.
 func (c *conversation) question(ctx context.Context) string {
+	if len(c.queue) > 0 {
+		return c.next()
+	}
 	if c.draft.Address == "" {
 		if err := c.loadAddresses(ctx); err != nil {
 			c.step = askAddress
@@ -611,6 +632,9 @@ func (c *conversation) capabilities(ctx context.Context) (capabilities, bool) {
 func (c *conversation) checkout(ctx context.Context, messageID string) string {
 	if c.active != "" && c.editing == "" {
 		return c.status(ctx, "")
+	}
+	if len(c.queue) > 0 {
+		return c.next() // Nothing the member sent may be left out silently.
 	}
 	if len(c.draft.Items) == 0 || c.draft.Address == "" {
 		return c.cart(ctx, false)
