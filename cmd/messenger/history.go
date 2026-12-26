@@ -4,54 +4,80 @@ import (
 	"cmp"
 	"encoding/json"
 	"fmt"
+	"maps"
+	"slices"
+	"time"
 )
 
 const (
-	maxTurns  = 12
-	keptTurns = 4
-	maxBytes  = 24 << 10
+	maxTurns = 12
+	maxBytes = 24 << 10
+	maxIdle  = 30 * time.Minute
 )
 
-// history holds the free-form requests of one chat. It only grows at the end so
-// providers can reuse their prompt cache. When full it drops to the latest few
-// turns at once, because trimming on every request would defeat that cache.
+// history is the model's working context for one task. It only grows at the end
+// so the prompt cache stays valid. It is cleared completely when the task
+// changes, after a break or when full. Older details come back through recall.
 type history struct {
 	turns   []string
+	known   string
 	options string
 	action  string
+	task    string
+	last    time.Time
+}
+
+// begin clears the context when the new request belongs to a different task.
+func (h *history) begin(task string, size int, now time.Time) {
+	for _, turn := range h.turns {
+		size += len(turn)
+	}
+	if h.task != task || now.Sub(h.last) > maxIdle || len(h.turns) >= maxTurns || size > maxBytes {
+		*h = history{task: task}
+	}
+	h.last = now
 }
 
 // next returns the turns to send, ending with the new request.
 func (h *history) next(input, state, options string) []string {
-	size := len(input) + len(state) + len(options)
-	for _, turn := range h.turns {
-		size += len(turn)
-	}
-	if len(h.turns) >= maxTurns || size > maxBytes && len(h.turns) > 0 {
-		if size > maxBytes {
-			h.turns = nil
-		} else {
-			h.turns = append([]string(nil), h.turns[len(h.turns)-keptTurns:]...)
-		}
-		h.options = ""
-	}
 	turn := state + "\nMessage: " + input
 	if h.action != "" {
 		turn = "Your previous action: " + h.action + "\n" + turn
 	}
+	if len(h.turns) == 0 {
+		turn = "New context.\n" + turn
+	}
 	if options != h.options {
 		turn = "Product options: " + options + "\n" + turn
 	}
+	return h.append(turn)
+}
+
+func (h *history) recalled(input, notes string) []string {
+	return h.append("Your previous action: " + h.action + "\nMemory, newest first:\n" + notes + "\nNow act on this message without another recall: " + input)
+}
+
+func (h *history) append(turn string) []string {
 	return append(h.turns[:len(h.turns):len(h.turns)], turn)
 }
 
-// record keeps a request the provider answered.
+// record keeps a request the model answered.
 func (h *history) record(turns []string, options string, intent shoppingIntent) {
 	h.turns, h.options = turns, options
 	h.action = "none"
 	if intent.Action != "" && len(intent.Argument) <= 512 {
 		h.action = fmt.Sprintf("%.32s %q", intent.Action, intent.Argument)
 	}
+}
+
+// task identifies the product and order being discussed. Variants of one
+// product share a task.
+func (c *conversation) task() string {
+	family := c.product.Item.ASIN
+	if ids := slices.Sorted(maps.Keys(c.product.Product.Variants)); len(ids) > 0 {
+		family = ids[0]
+	}
+	return family + " " + c.active
 }
 
 func (c *conversation) state() string {

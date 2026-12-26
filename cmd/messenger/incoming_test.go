@@ -42,6 +42,7 @@ func TestSharedLinkCards(t *testing.T) {
 
 func TestUnknownTextGetsAnAnswer(t *testing.T) {
 	c := conversation{token: "member", agent: newShoppingAgent("key", "")}
+	c.chatOff = true
 	if got := c.handle(t.Context(), "blah", "id"); !strings.Contains(got, "CHAT ON") {
 		t.Fatal(got)
 	}

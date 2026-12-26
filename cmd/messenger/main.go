@@ -223,6 +223,9 @@ func listen(ctx context.Context, client *whatsmeow.Client, cfg config, report fu
 				if err := chat.loadLanguage(ctx); err != nil {
 					return errors.New("cannot load Messenger language")
 				}
+				if err := chat.loadChat(ctx); err != nil {
+					return errors.New("cannot load Messenger chat setting")
+				}
 				chats[req.to.User] = chat
 			}
 			withTyping(ctx, client, req.to, func() {

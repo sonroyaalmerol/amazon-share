@@ -2,7 +2,7 @@
 
 This experimental Linux client uses [mautrix-meta](https://github.com/mautrix/meta) and whatsmeow directly. It opens outbound connections and registers a Messenger device on first use. You don't need a Page, webhook or Matrix server. Meta may restrict the account or change the protocol. Live compatibility is unverified.
 
-The allowlist controls replies. Signing in gives the client access to the account's inbox, including messages from other people. The client can still acknowledge delivery. Use an account whose inbox you are comfortable exposing to this host. The bot does not log chat text or maintain a transcript. Protect the private directory and its backups. It contains plaintext session cookies, any configured Amazon tokens and SQLite databases with device keys, protocol state, order subscriptions, event cursors and reply languages.
+The allowlist controls replies. Signing in gives the client access to the account's inbox, including messages from other people. The client can still acknowledge delivery. Use an account whose inbox you are comfortable exposing to this host. The bot does not log chat text. It keeps a small chat memory for shopping members, described under [shopping chat](#shopping-chat). Protect the private directory and its backups. It contains plaintext session cookies, any configured Amazon tokens and SQLite databases with device keys, protocol state, order subscriptions, event cursors, reply languages and chat memory.
 
 ## Start with no Amazon credentials
 
@@ -72,15 +72,23 @@ Replies use everyday mixed Tagalog-English and Cebuano-English in standard spell
 
 Send `language Tagalog`, `language Cebuano` or `language English` to fix the reply language and `language auto` to follow messages again. Commands, product names, addresses, prices and confirmation codes stay the same in every language.
 
-## Optional shopping chat
+## Shopping chat
 
-Set `OLLAMA_API_KEY` or `OPENCODE_GO_API_KEY` in the Messenger process environment. Both providers use `deepseek-v4.1-flash`. The bot tries Ollama Cloud first and uses OpenCode Go on provider errors. After an Ollama rate limit it uses OpenCode Go for five minutes before retrying Ollama. Direct commands work without either key.
+Set `OLLAMA_API_KEY` or `OPENCODE_GO_API_KEY` in the Messenger process environment to let members write in their own words. Both providers use `deepseek-v4.1-flash`. The bot tries Ollama Cloud first and uses OpenCode Go on provider errors. After an Ollama rate limit it uses OpenCode Go for five minutes before retrying Ollama. Direct commands work without either key.
 
-Send `ask what's in my cart?` for one question or `chat on` for 15 minutes of free-form shopping requests. For example, send a product link, then "add two of those", then "show me my cart". Send `chat off` to stop. During chat, messages the bot treats as free-form questions go to the configured providers. Keep personal details out of questions. The bot sends the current request, cart line count, whether a product, address or quote is present, the question it last asked and the selected product's colors, sizes and styles. In `chat on` it also resends up to 12 recent free-form requests and the last action chosen, so follow-ups make sense. It does not attach direct commands, bot replies, cart contents, order records or account identifiers. This history stays in memory and is cleared by `chat off` or by the first message after chat expires.
+**Chat is on by default when a key is set.** Links, direct commands and plain answers such as `1 black` are handled locally. Messages the bot cannot read locally go to the configured provider. The first such reply and `HELP` tell the member that AI reads these messages. `CHAT OFF` stops this and deletes that member's memory. `CHAT ON` turns it back on. The setting survives restarts. With chat off, `ask what's in my cart?` still sends that one question.
 
-Instructions stay fixed and new requests are added at the end, which lets providers reuse their prompt cache. Product options are sent again only when they change or old requests are dropped. Logs show prompt and cached token counts without message content. A count of zero can mean that the provider does not report caching. OpenCode Go also receives a random session ID.
+Each request contains the message, cart line count, whether a product, address or quote is present, the question last asked, the selected product's colors, sizes and styles, and earlier free-form requests from the same context with the last action chosen. It does not attach direct commands, bot replies, addresses, cards or account identifiers. An address typed inside a free-form message is part of that message. OpenCode Go also receives a random session ID.
 
-The model may select one validated `amazon_share` action per request. It can also pick a color, size or style from everyday wording. When a request is unclear the bot repeats its current question. The bot renders responses locally and ignores free-form model output. The model can look up items, select options, adjust the local cart and retrieve shopping information for the sender. It can suggest a delivery command. Address entry, customization consent, checkout, delivery changes, cancellation and purchase confirmation require direct commands. No tool can run shell commands, browse arbitrary URLs or switch members.
+### Context and memory
+
+Instructions and tools stay fixed and requests are added at the end, so providers can reuse their prompt cache. Product options are sent again only when they change. Logs show prompt and cached token counts without message content. A count of zero can mean that the provider does not report caching.
+
+The context clears completely when the product or order changes, after 30 minutes without a free-form message, at 12 entries or at about 24 KB. Changing the color or size of the same product keeps it.
+
+The bot saves short notes in `tracking.db` about free-form messages it acted on, products viewed, items put in the cart, and quotes and purchases requested. It leaves out saved addresses, cards, purchase codes and personalization text. Each member keeps the latest 200 notes for up to 90 days. The model can search that member's notes once per message, for example for "the shirt yesterday", and up to ten matching notes then go to the provider. Rotating a member's token starts a new memory. Notes under the old token stay in the database.
+
+The model may select one validated `amazon_share` action per request, plus one memory search. It can also pick a color, size or style from everyday wording. When a request is unclear the bot repeats its current question. The bot renders responses locally and ignores free-form model output. The model can look up items whose link or code the member sent, select options, adjust the local cart and retrieve shopping information for the sender. It can suggest a delivery command. Address entry, customization consent, checkout, delivery changes, cancellation and purchase confirmation require direct commands. No tool can run shell commands, browse arbitrary URLs or switch members.
 
 ## Verification
 

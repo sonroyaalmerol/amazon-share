@@ -280,6 +280,7 @@ func (c *conversation) action(ctx context.Context, cmd, arg string) string {
 		return c.lang.text("Okay, it's cancelled. Nothing was bought.")
 	}
 	if cmd == "confirm" {
+		c.remember(ctx, "Confirmed the purchase of the order under review")
 		if result.Status != "pending" && result.Status != "quoting" {
 			c.active, c.step = "", ""
 		}

@@ -4,44 +4,48 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
-	"slices"
 	"strings"
 	"testing"
 	"time"
 )
 
-func TestHistoryKeepsStablePrefix(t *testing.T) {
-	var h history
-	var previous []string
-	resets := 0
-	for i := range 40 {
-		turns := h.next("message", "state", "options")
-		if len(turns) > maxTurns {
-			t.Fatal("history is unbounded")
+func TestHistoryResets(t *testing.T) {
+	now := time.Now()
+	fill := func(turns int) *history {
+		h := &history{task: "hat", last: now}
+		for range turns {
+			h.record(h.next("message", "state", "options"), "options", shoppingIntent{"cart", ""})
 		}
-		if i > 0 && !slices.Equal(turns[:len(turns)-1], previous) {
-			resets++
-			if !strings.HasPrefix(turns[len(turns)-1], "Product options: ") {
-				t.Fatal("options lost after trimming")
-			}
+		return h
+	}
+	for _, tc := range []struct {
+		name  string
+		turns int
+		task  string
+		size  int
+		after time.Duration
+		kept  bool
+	}{
+		{"follow-up", 3, "hat", 10, time.Minute, true},
+		{"new product", 3, "shirt", 10, time.Minute, false},
+		{"break", 3, "hat", 10, maxIdle + time.Second, false},
+		{"full", maxTurns, "hat", 10, time.Minute, false},
+		{"large", 3, "hat", maxBytes, time.Minute, false},
+	} {
+		h := fill(tc.turns)
+		h.begin(tc.task, tc.size, now.Add(tc.after))
+		if got := len(h.turns) > 0; got != tc.kept {
+			t.Errorf("%s kept context: %t", tc.name, got)
 		}
-		h.record(turns, "options", shoppingIntent{"cart", ""})
-		previous = turns
-	}
-	if resets == 0 || resets > 5 {
-		t.Fatalf("prefix changed %d times", resets)
-	}
-	large := strings.Repeat("x", maxBytes)
-	h.record(h.next("message", "state", large), large, shoppingIntent{})
-	if turns := h.next("message", "state", "small"); len(turns) != 1 || !strings.Contains(turns[0], "small") {
-		t.Fatal("large history kept")
+		if turns := h.next("message", "state", "options"); strings.Contains(turns[len(turns)-1], "Product options") == tc.kept {
+			t.Errorf("%s sent the wrong options", tc.name)
+		}
 	}
 }
 
 func TestAgentRequestsAppendOnly(t *testing.T) {
 	c := shirtChat(t)
 	c.agent = newShoppingAgent("primary", "")
-	c.chatUntil = time.Now().Add(time.Minute)
 	var requests [][]json.RawMessage
 	c.agent.client.Transport = catalogTransport(func(r *http.Request) (*http.Response, error) {
 		data, _ := io.ReadAll(r.Body)

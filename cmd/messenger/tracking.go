@@ -18,6 +18,14 @@ type orderEvent struct {
 func initTracking(db *sql.DB) error {
 	_, err := db.Exec(`
         CREATE TABLE IF NOT EXISTS languages (member BLOB PRIMARY KEY, language TEXT NOT NULL, fixed INTEGER NOT NULL);
+        CREATE TABLE IF NOT EXISTS chats (member BLOB PRIMARY KEY, off INTEGER NOT NULL);
+        CREATE TABLE IF NOT EXISTS memories (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            member BLOB NOT NULL,
+            created INTEGER NOT NULL,
+            note TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS memories_member ON memories (member, id);
         CREATE TABLE IF NOT EXISTS watches (
             member BLOB NOT NULL,
             order_id TEXT NOT NULL,

@@ -28,6 +28,7 @@ var (
 		"guide":     nil,
 		"status":    nil,
 		"variant":   regexp.MustCompile("^" + listNumber + "$"),
+		"recall":    regexp.MustCompile(`^[^\pC]{0,200}$`),
 		"variants":  pageArgument,
 		"options":   regexp.MustCompile("^" + listNumber + "(?: " + listNumber + ")?$"),
 		"pick":      regexp.MustCompile("^(?:0|" + cartNumber + `)(?: [^\pC]{1,512})?$`),

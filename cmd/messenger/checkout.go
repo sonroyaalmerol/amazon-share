@@ -68,7 +68,8 @@ type conversation struct {
 	lang          language
 	fixed         bool
 	agent         *shoppingAgent
-	chatUntil     time.Time
+	chatOff       bool
+	noticed       bool
 	chatSession   string
 	history       history
 	client        *http.Client
@@ -137,7 +138,7 @@ func (c *conversation) handle(ctx context.Context, text, messageID string) strin
 		if reply, ok := c.sharedProduct(ctx, text); ok {
 			return reply
 		}
-		if time.Now().Before(c.chatUntil) && conversational(text) {
+		if c.agent != nil && !c.chatOff && conversational(text) {
 			return c.chat(ctx, text)
 		}
 	}
@@ -178,7 +179,11 @@ func (c *conversation) direct(ctx context.Context, text, messageID string) strin
 	if cmd == "help" {
 		msg := c.lang.intro() + "\n\n" + c.lang.text(help)
 		if c.agent != nil {
-			msg += c.lang.text(chatHint)
+			if c.chatOff {
+				msg += c.lang.text(chatHint)
+			} else {
+				msg += "\n\n" + c.lang.text("You can also just talk to me in your own words. AI reads those messages, so please leave out private details. To turn that off, reply CHAT OFF.")
+			}
 		}
 		return msg + "\n\n" + languageHelp
 	}
@@ -231,6 +236,9 @@ func (c *conversation) lookup(ctx context.Context, text string) (string, bool) {
 	c.more = c.product.more
 	c.photos = c.product.photos
 	cmd, _, _ := strings.Cut(strings.ToLower(text), " ")
+	if p := c.product.Product; cmd == "asin" && p.ASIN != "" {
+		c.remember(ctx, "Looked at %s, ASIN %s", shortTitle(p.Title, 90), p.ASIN)
+	}
 	switch {
 	case cmd == "variants" && len(c.product.Product.Variants) > 0:
 		c.step = askChoice
@@ -276,6 +284,7 @@ func (c *conversation) change(ctx context.Context, cmd, arg string) string {
 		for i, l := range items {
 			if l.ASIN == c.product.Item.ASIN {
 				items[i].Quantity = n
+				c.rememberItem(ctx, n)
 				c.key = ""
 				return c.cart(ctx, false)
 			}
@@ -292,6 +301,7 @@ func (c *conversation) change(ctx context.Context, cmd, arg string) string {
 		}
 		c.images[c.product.Item.ASIN] = c.product.Product.photo()
 		c.draft.Items = append(items, line{c.product.Item, n})
+		c.rememberItem(ctx, n)
 	case "qty", "remove":
 		index, count, _ := strings.Cut(arg, " ")
 		i, _ := strconv.Atoi(index)
@@ -314,6 +324,11 @@ func (c *conversation) change(ctx context.Context, cmd, arg string) string {
 	}
 	c.key = ""
 	return c.cart(ctx, c.editing != "")
+}
+
+func (c *conversation) rememberItem(ctx context.Context, quantity int) {
+	p := c.product
+	c.remember(ctx, "Put %d in the cart: %s (%s), ASIN %s", quantity, shortTitle(p.Product.Title, 90), choiceLabel(p.Item.Variant), p.Item.ASIN)
 }
 
 func (c *conversation) cart(ctx context.Context, manage bool) string {
@@ -510,6 +525,7 @@ func (c *conversation) checkout(ctx context.Context, messageID string) string {
 	}
 	c.active = o.ID
 	c.last = o.ID
+	c.remember(ctx, "Asked for the total of %d cart items", len(c.draft.Items))
 	c.clearDraft()
 	c.step = askResume
 	return c.lang.text("Okay, I'll check the total with Amazon.") + " " + c.follow(ctx, o.ID)

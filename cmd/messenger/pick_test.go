@@ -6,7 +6,6 @@ import (
 	"net/http"
 	"strings"
 	"testing"
-	"time"
 )
 
 const shirtVariants = `"variants":{"B000000001":{"color_name":"Black","size_name":"Large"},"B000000002":{"color_name":"Black","size_name":"Small"},"B000000003":{"color_name":"Navy Blue","size_name":"Small"},"B000000004":{"color_name":"Sky Blue","size_name":"Small"},"B000000005":{"color_name":"White","size_name":"Large"}}`
@@ -78,7 +77,6 @@ func TestPickAsksWhenSeveralFit(t *testing.T) {
 func TestAgentPicksFromContext(t *testing.T) {
 	c := shirtChat(t)
 	c.agent = newShoppingAgent("primary", "")
-	c.chatUntil = time.Now().Add(time.Minute)
 	reply := toolCall("amazon_share", `{"action":"pick","argument":"1 Black | Small"}`)
 	c.agent.client.Transport = catalogTransport(func(r *http.Request) (*http.Response, error) {
 		data, _ := io.ReadAll(r.Body)
