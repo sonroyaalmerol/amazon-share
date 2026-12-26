@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"syscall"
@@ -26,7 +27,23 @@ const address = "127.0.0.1:8788"
 //go:embed index.html
 var index []byte
 
+type endpoint struct {
+	listen, host, origin, socket string
+}
+
+func loginEndpoint(host string) (endpoint, error) {
+	if host == "" {
+		return endpoint{address, address, "http://" + address, "ws://" + address}, nil
+	}
+	valid := regexp.MustCompile(`^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]([a-z0-9-]{0,61}[a-z0-9])?$`)
+	if len(host) > 253 || !valid.MatchString(host) {
+		return endpoint{}, errors.New("LOGIN_HTTPS_HOST requires a lowercase DNS name without a scheme, port or path")
+	}
+	return endpoint{":8788", host, "https://" + host, "wss://" + host}, nil
+}
+
 type admin struct {
+	endpoint
 	mu      sync.Mutex
 	token   string
 	current *visit
@@ -43,15 +60,19 @@ func main() {
 	syscall.Umask(0077)
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, os.Interrupt)
 	defer stop()
-	a := &admin{token: rand.Text()}
+	ep, err := loginEndpoint(os.Getenv("LOGIN_HTTPS_HOST"))
+	if err != nil {
+		log.Fatal(err)
+	}
+	a := &admin{endpoint: ep, token: rand.Text()}
 	const path = "/tmp/login-url"
-	if err := os.WriteFile(path, []byte("http://"+address+"/#"+a.token+"\n"), 0600); err != nil {
+	if err := os.WriteFile(path, []byte(ep.origin+"/#"+a.token+"\n"), 0600); err != nil {
 		log.Fatal(err)
 	}
 	defer os.Remove(path)
-	server := http.Server{Addr: address, Handler: a, ReadHeaderTimeout: 5 * time.Second, IdleTimeout: time.Minute}
+	server := http.Server{Addr: ep.listen, Handler: a, ReadHeaderTimeout: 5 * time.Second, IdleTimeout: time.Minute}
 	go func() { <-ctx.Done(); server.Close() }()
-	err := server.ListenAndServe()
+	err = server.ListenAndServe()
 	a.mu.Lock()
 	a.end()
 	a.mu.Unlock()
@@ -104,8 +125,8 @@ func status(private string) map[string]string {
 func (a *admin) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Referrer-Policy", "no-referrer")
-	w.Header().Set("Content-Security-Policy", "default-src 'self'; connect-src 'self' ws://127.0.0.1:8788; script-src 'self' 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self' data: blob:; frame-ancestors 'none'; base-uri 'none'")
-	if r.Host != address {
+	w.Header().Set("Content-Security-Policy", "default-src 'self'; connect-src 'self' "+a.socket+"; script-src 'self' 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self' data: blob:; frame-ancestors 'none'; base-uri 'none'")
+	if r.Host != a.host {
 		http.Error(w, "Invalid host", 403)
 		return
 	}
@@ -120,7 +141,7 @@ func (a *admin) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if r.Header.Get("Origin") != "http://"+address {
+	if r.Header.Get("Origin") != a.origin {
 		http.Error(w, "Invalid origin", 403)
 		return
 	}

@@ -4,12 +4,14 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
 
 func TestPrivateAccess(t *testing.T) {
-	a := &admin{token: "owner"}
+	ep, _ := loginEndpoint("")
+	a := &admin{endpoint: ep, token: "owner"}
 	const origin = "http://" + address
 	for _, tc := range []struct {
 		method, path, host, origin, token string
@@ -35,10 +37,44 @@ func TestPrivateAccess(t *testing.T) {
 	}
 }
 
+func TestPrivateHTTPS(t *testing.T) {
+	const host = "login.example.ts.net"
+	ep, err := loginEndpoint(host)
+	if err != nil || ep.listen != ":8788" || ep.origin != "https://"+host {
+		t.Fatalf("unexpected endpoint %+v, %v", ep, err)
+	}
+	a := &admin{endpoint: ep, token: "owner"}
+	for _, tc := range []struct {
+		host, origin, token string
+		code                int
+	}{
+		{host, ep.origin, "owner", 200},
+		{host, ep.origin, "", 403},
+		{host, "http://" + host, "owner", 403},
+		{host, "https://untrusted.example", "owner", 403},
+		{address, ep.origin, "owner", 403},
+	} {
+		req := httptest.NewRequest("POST", "http://"+tc.host+"/status", nil)
+		req.Header.Set("Origin", tc.origin)
+		req.Header.Set("Authorization", "Bearer "+tc.token)
+		w := httptest.NewRecorder()
+		a.ServeHTTP(w, req)
+		if w.Code != tc.code || !strings.Contains(w.Header().Get("Content-Security-Policy"), "connect-src 'self' wss://"+host+";") {
+			t.Errorf("%+v got %d, %v", tc, w.Code, w.Header())
+		}
+	}
+	for _, bad := range []string{"http://example.com", "example.com:443", "*.example.com", "example..com", "example.com/", "127.0.0.1", "example.com;"} {
+		if _, err := loginEndpoint(bad); err == nil {
+			t.Errorf("accepted %q", bad)
+		}
+	}
+}
+
 func TestVisitOwnership(t *testing.T) {
 	closed := false
 	v := &visit{id: "active", desktop: &desktop{dir: t.TempDir()}, timer: time.NewTimer(time.Hour), cancel: func() { closed = true }}
-	a := &admin{token: "owner", current: v}
+	ep, _ := loginEndpoint("")
+	a := &admin{endpoint: ep, token: "owner", current: v}
 	a.expire(&visit{})
 	for _, tc := range []struct {
 		path, id string

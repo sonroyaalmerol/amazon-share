@@ -277,7 +277,8 @@
           $('main').hidden = true
           $('#remote').hidden = false
           hint.textContent = 'Connecting…'
-          rfb = new RFB(screen, 'ws://' + location.host + '/screen?id=' + id)
+          const protocol = location.protocol === 'https:' ? 'wss://' : 'ws://'
+          rfb = new RFB(screen, protocol + location.host + '/screen?id=' + id)
           rfb.scaleViewport = true
           $('#zoom').textContent = 'Zoom in'
           $('#zoom').onclick = () => {

@@ -87,6 +87,12 @@ docker compose up -d api
 
 Protect both directories and their backups. The login container has access to both accounts. The display uses a private X11 authorization file and a local socket pair for VNC. Only the owner page listens on `127.0.0.1:8788`.
 
+### Private HTTPS proxy
+
+For a private ingress such as Tailscale, set `LOGIN_HTTPS_HOST` on the login container to its lowercase DNS name, for example `login.example.ts.net`. This switches the login listener from loopback to plain HTTP on all interfaces on port 8788. Restrict access to the proxy with a network policy. Keep the proxy private, terminate HTTPS on port 443, preserve the original Host and Origin headers and allow WebSocket upgrades. Avoid logging authorization headers and query strings.
+
+Open the HTTPS link from `/tmp/login-url` in the login container. The token changes on restart. Leave `LOGIN_HTTPS_HOST` unset for the SSH tunnel setup.
+
 ## Start locally
 
 From the project root on Linux with Go 1.27 installed, run
