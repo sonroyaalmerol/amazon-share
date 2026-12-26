@@ -150,6 +150,25 @@ func deliveryBlock(index int, asin string, quantity int, extra string) string {
 		extra + `</div>`
 }
 
+// groupedItem is one item inside a block that Amazon shares between items
+// shipping together. Its hidden ASIN follows the container.
+func groupedItem(index int, asin, title, price string, quantity int, subscribe string) string {
+	return fmt.Sprintf(`<div><div class="a-box lineitem-container"><span class="lineitem-title-text">%s</span>`, title) +
+		`<span class="lineitem-price-text">` + price + `</span>` +
+		`<p class="lineitem-seller-section"><span>Sold by</span> <a>Amazon.ca</a></p>` +
+		fmt.Sprintf(`<fieldset id="lineItemQuantity_%d"><span data-a-selector="inner-value">%d</span></fieldset>`, index, quantity) +
+		fmt.Sprintf(`<div id="sns-item-v2-%d"><h3>Subscribe &amp; Save:</h3><label><input type="checkbox"%s> Save 5%% today</label><div id="sns-item-v2-recurrence-period-%d">Delivery every: 2 months</div></div>`, index, subscribe, index) +
+		`</div></div>` + fmt.Sprintf(`<span hidden data-testid="Item_asin_0_0_%d">%s</span>`, index, asin)
+}
+
+func groupedBlock(items ...string) string {
+	return `<div class="checkout-experience-item-block" id="checkout-item-block-0">` +
+		deliveryGroup("shared",
+			deliveryOption("shared", "Fastest", "Tomorrow, Dec 27", "FREE", false),
+			deliveryOption("shared", "Fewer trips", "Monday, Dec 28", "FREE", true)) +
+		`<div id="col-item-block-description">` + strings.Join(items, "") + `</div></div>`
+}
+
 const deliverySummary = `<div id="subtotals-marketplace-table">` +
 	`<div class="order-summary-line-term">Items (3):</div><div class="order-summary-line-definition">$10.00</div>` +
 	`<div class="order-summary-line-term">Shipping & Handling:</div><div class="order-summary-line-definition">$0.00</div>` +
@@ -209,6 +228,13 @@ func TestCanadianCheckoutDelivery(t *testing.T) {
 			deliveryOption("ship-b", "Tuesday", "Jan 5", "FREE", false),
 			deliveryOption("ship-b", "Wednesday", "Jan 6", "FREE", true))),
 	)
+	withSubscriptionSaving := func(page, saving string) string {
+		return strings.Replace(page, `<div class="order-summary-line-term">Order Total:</div>`,
+			`<div class="order-summary-line-term">Subscription saving:</div><div class="order-summary-line-definition">`+saving+`</div>`+
+				`<div class="order-summary-line-term">Order Total:</div>`, 1)
+	}
+	gummies := groupedItem(0, "B000ABC123", "Gummies", "$16.82 ($0.19 / count)", 1, "")
+	iron := groupedItem(1, "B000DEF456", "Iron", "$11.29", 2, "")
 	for _, tc := range []struct {
 		name         string
 		page         string
@@ -434,6 +460,55 @@ func TestCanadianCheckoutDelivery(t *testing.T) {
 					t.Fatalf("want the wrapper radios mapped to both blocks as one shipment, got %+v", quote.Shipments)
 				}
 			},
+		},
+		{
+			name: "items shipping together share one block",
+			page: withSubscriptionSaving(deliveryPage(groupedBlock(gummies, iron)), "-$0.59"),
+			check: func(t *testing.T, quote Quote) {
+				if len(quote.Shipments) != 1 || len(quote.Shipments[0].ASINs) != 2 || len(quote.Shipments[0].Options) != 2 ||
+					quote.Shipments[0].Selected != (Option{"Fewer trips Monday, Dec 28", 0}) {
+					t.Fatalf("want one shipment with both items, got %+v", quote.Shipments)
+				}
+				if len(quote.Items) != 2 || quote.Items[0].Title != "Gummies" || quote.Items[0].Seller != "Amazon.ca" ||
+					quote.Items[0].PriceCents == nil || *quote.Items[0].PriceCents != 1682 || quote.Items[1].Title != "Iron" || quote.Items[1].Quantity != 2 {
+					t.Fatalf("wrong item details %+v", quote.Items)
+				}
+			},
+		},
+		{
+			name:    "items shipping together take another delivery option",
+			page:    deliveryPage(groupedBlock(gummies, iron)),
+			choices: []Choice{{ASINs: []string{"B000DEF456", "B000ABC123"}, Option: Option{"Fastest Tomorrow, Dec 27", 0}}},
+			check: func(t *testing.T, quote Quote) {
+				if len(quote.Shipments) != 1 || quote.Shipments[0].Selected != (Option{"Fastest Tomorrow, Dec 27", 0}) {
+					t.Fatalf("want the chosen option for both items, got %+v", quote.Shipments)
+				}
+			},
+		},
+		{
+			name:    "wrong quantity inside a shared block fails",
+			page:    deliveryPage(groupedBlock(gummies, groupedItem(1, "B000DEF456", "Iron", "$11.29", 3, ""))),
+			wantErr: errVerification,
+		},
+		{
+			name:    "extra item inside a shared block fails",
+			page:    deliveryPage(groupedBlock(gummies, iron, groupedItem(2, "B000GHI789", "Other", "$1.00", 1, ""))),
+			wantErr: errVerification,
+		},
+		{
+			name:    "unpaired item inside a shared block fails",
+			page:    deliveryPage(groupedBlock(gummies, `<span hidden data-testid="Item_asin_0_0_1">B000DEF456</span>`)),
+			wantErr: errVerification,
+		},
+		{
+			name:    "subscription saving with a ticked subscription fails",
+			page:    withSubscriptionSaving(deliveryPage(groupedBlock(gummies, groupedItem(1, "B000DEF456", "Iron", "$11.29", 2, " checked"))), "-$0.59"),
+			wantErr: errVerification,
+		},
+		{
+			name:    "positive subscription row fails",
+			page:    withSubscriptionSaving(deliveryPage(groupedBlock(gummies, iron)), "$0.59"),
+			wantErr: errVerification,
 		},
 		{
 			name: "two equal options in one block of a shared group fail",
@@ -1056,7 +1131,7 @@ func TestCanadianCheckout(t *testing.T) {
 		{"missing item", `<span hidden data-testid="Item_asin_0_0_0">B000ABC123</span>`, "", "", "", "", true, "waiting for preview: context deadline exceeded"},
 		{"missing ordered block", `<div class="checkout-experience-item-block"><span hidden data-testid="Item_asin_1_0_0">B000DEF456</span>
 <fieldset id="lineItemQuantity_2"><span data-a-selector="inner-value">2</span></fieldset></div>`, "", "", "", "", true, "waiting for preview: context deadline exceeded"},
-		{"duplicate item ids", `<div class="checkout-experience-item-block"><span hidden data-testid="Item_asin_0_0_0">B000ABC123</span>`, `<div class="checkout-experience-item-block"><span hidden data-testid="Item_asin_0_0_0">B000ABC123</span><span hidden data-testid="Item_asin_0_0_1">B000ABC123</span>`, "", "", "", true, "failed preview verification"},
+		{"duplicate item ids", `<div class="checkout-experience-item-block"><span hidden data-testid="Item_asin_0_0_0">B000ABC123</span>`, `<div class="checkout-experience-item-block"><span hidden data-testid="Item_asin_0_0_0">B000ABC123</span><span hidden data-testid="Item_asin_0_0_1">B000ABC123</span>`, "", "", "", true, "failed preview verification: items in one shipment do not pair up"},
 		{"duplicate line", "B000DEF456", "B000ABC123", "", "", "", true, "failed preview verification"},
 		{"duplicate extra block", `</body>`, `<div class="checkout-experience-item-block"><span hidden data-testid="Item_asin_2_0_0">B000ABC123</span><fieldset id="lineItemQuantity_3"><span data-a-selector="inner-value">1</span></fieldset></div></body>`, "", "", "", true, "failed preview verification"},
 		{"wrong address", "32 Main", "32 Main Unit B", "", "", "", true, "failed preview verification"},

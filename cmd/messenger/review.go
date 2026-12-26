@@ -165,8 +165,13 @@ func (c *conversation) review(o order, caps capabilities) string {
 	}
 	b.WriteString("\n")
 	for _, row := range q.Breakdown {
-		if row.Amount != nil {
-			fmt.Fprintf(&b, "\n%s: %s", row.Label, money(*row.Amount))
+		label := strings.TrimRight(row.Label, ": ")
+		switch label {
+		case "Order Total", "Shipping & Handling", "Free Shipping":
+			continue // Shown below as the delivery cost and the total.
+		}
+		if row.Amount != nil && *row.Amount != 0 {
+			fmt.Fprintf(&b, "\n%s: %s", label, money(*row.Amount))
 		}
 	}
 	b.WriteString("\n" + c.lang.format("Delivery cost: %s", c.price(q.Shipping)))

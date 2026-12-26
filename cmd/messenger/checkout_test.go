@@ -18,7 +18,7 @@ const (
 	pendingJSON = `{"id":"abc","status":"pending","items":[{"asin":"B012345678","quantity":2},{"asin":"B012345679","quantity":1}],"address":"Pat 1 Main",
  "quote":{"id":"%s","expires_at":"%s","total_cents":3125,"shipping_cents":499,
  "items":[{"asin":"B012345678","title":"Hat","seller":"Shop","price_cents":1000}],
- "breakdown":[{"label":"Tax","amount_cents":125},{"label":"Coupon","amount_cents":-50}],
+ "breakdown":[{"label":"Items (3):","amount_cents":2551},{"label":"Order Total:","amount_cents":3125},{"label":"Tax:","amount_cents":125},{"label":"Coupon","amount_cents":-50}],
  "shipments":[{"asins":["B012345678"],"options":[{"label":"Monday","price_cents":499},{"label":"Friday","price_cents":0}],"selected":{"label":"Monday","price_cents":499}},
  {"asins":["B012345679"],"options":[{"label":"Tuesday","price_cents":0}],"selected":{"label":"Tuesday","price_cents":0}}]}}`
 	preview     = `{"live":false,"currency":"CAD","card_last_four":"1234"}`
@@ -124,7 +124,7 @@ func TestShoppingConversation(t *testing.T) {
 	send("yes", "didn't get an answer", "won't be charged")
 	send("OK", "check the total", "message you")
 	send("yes", "still waiting")
-	send("BUY "+code("ABCDEFGHjk"), "show you the order first", "2 × Hat · $10.00 · sold by Shop", "Tax: $1.25", "Coupon: -$0.50", "TOTAL: $31.25", "ending in 1234", "1. Package 1: Friday (free)", "BUY "+code("ABCDEFGHjk"))
+	send("BUY "+code("ABCDEFGHjk"), "show you the order first", "2 × Hat · $10.00 · sold by Shop", "Items (3): $25.51\nTax: $1.25\n", "Coupon: -$0.50", "TOTAL: $31.25", "ending in 1234", "1. Package 1: Friday (free)", "BUY "+code("ABCDEFGHjk"))
 	send("yes", "reply BUY "+code("ABCDEFGHjk"))
 	send("buy", "reply BUY "+code("ABCDEFGHjk"))
 	send("9", "STATUS")

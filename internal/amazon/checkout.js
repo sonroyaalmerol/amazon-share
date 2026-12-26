@@ -42,6 +42,7 @@
         selectedPayment: '#selected-payment-methods-list-container',
         selectedCard: '#payment-option-text-default',
         line: '.checkout-experience-item-block',
+        lineItem: '.lineitem-container',
         unitCount: '[id^="lineItemQuantity_"] [data-a-selector="inner-value"]',
         totalRow: '.order-summary-line-definition',
     }
@@ -650,6 +651,7 @@
     const shippingChargeLabel = 'Shipping & Handling:'
     const shippingDiscountLabels = ['Free Shipping:']
     const promotionLabels = ['Promotion applied::']
+    const subscriptionLabels = ['Subscription saving:']
     const asinTestID = '[data-testid^="Item_asin_"]'
     const labelTag = 'label'
     const deliveryRow = '.edg-option-in-tango'
@@ -700,6 +702,20 @@
         }
         return found
     }
+    // Amazon puts items that ship together in one block. Each item is a container
+    // followed by its own hidden ASIN, so pair them strictly in that order.
+    const orderUnits = blocks => blocks.flatMap(block => {
+        const ids = [...block.querySelectorAll(asinTestID)]
+        check(ids.length > 0)
+        const unit = (id, el) => ({asin: id.textContent.trim(), el, block})
+        if (ids.length === 1) return [unit(ids[0], block)]
+        const containers = visibleMatches(selectors.lineItem, block)
+        check(containers.length === ids.length, 'items in one shipment do not pair up')
+        const follows = (first, second) => (first.compareDocumentPosition(second) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0
+        check(ids.every((id, index) => follows(containers[index], id) &&
+            (index === ids.length - 1 || follows(id, containers[index + 1]))), 'items in one shipment do not pair up')
+        return ids.map((id, index) => unit(id, containers[index]))
+    })
     const blocksIn = scope => [...scope.querySelectorAll(selectors.line)].filter(visible)
     const deliveryGroups = blocks => {
         const inputsByName = new Map()
@@ -742,13 +758,9 @@
         }
         return {groups, byBlock}
     }
-    const deliveryQuote = (blocks, wantedLines) => {
+    const deliveryQuote = (blocks, units, wantedLines) => {
         const choices = state.choices ?? []
-        const blockASIN = block => {
-            const ids = [...block.querySelectorAll(asinTestID)]
-            check(ids.length === 1)
-            return ids[0].textContent.trim()
-        }
+        const blockASINs = block => units.filter(unit => unit.block === block).map(unit => unit.asin)
         const {groups, byBlock} = deliveryGroups(blocks)
         const shipments = []
         const seenASINs = new Set()
@@ -762,7 +774,7 @@
         }
         const shipmentGroup = name => {
             const group = groups.get(name)
-            const shipmentASINs = group.blocks.map(blockASIN)
+            const shipmentASINs = group.blocks.flatMap(blockASINs)
             const offered = []
             const byKey = new Map()
             const perBlock = new Map()
@@ -826,7 +838,7 @@
             const name = byBlock.get(block)
             if (!name) {
                 check(!block.querySelector('input[type="radio"]'))
-                addShipment([blockASIN(block)], [], {label: '', price_cents: 0})
+                addShipment(blockASINs(block), [], {label: '', price_cents: 0})
                 continue
             }
             if (usedGroups.has(name)) continue
@@ -843,7 +855,7 @@
     if (step === submitStep || step === 'preview') {
         const submit = one(submitStep)
         if (!submit) return waiting('order button')
-        let items,total
+        let items,units,total
         const summary = one('summary')
         let extra = ''
         const wantedLines = new Map(lines.map(line => [line.asin, line.quantity]))
@@ -861,20 +873,19 @@
                     .every(selector => [...document.querySelectorAll(selector)].some(visible))) return waiting('address or card')
             check(addressMatches() && cardMatches())
             check(submit.form?.method === 'post' && new URL(submit.form.action).origin === origin)
-            if (blocks.length < lines.length || ids.length < blocks.length) {
+            if (ids.length < lines.length || ids.length < blocks.length) {
                 return waiting(`items: ${blocks.length} blocks, ${ids.length} products, ${lines.length} ordered`)
             }
-            check(ids.length === blocks.length)
+            units = orderUnits(blocks)
+            // A product outside every block can belong to a block that is still loading.
+            if (ids.length !== units.length) return waiting('shipment block')
             const seen = new Set()
-            for (const block of blocks) {
-                const blockIDs = [...block.querySelectorAll('[data-testid^="Item_asin_"]')]
-                check(blockIDs.length === 1)
-                const blockASIN = blockIDs[0].textContent.trim()
-                check(wantedLines.has(blockASIN) && !seen.has(blockASIN))
-                seen.add(blockASIN)
-                const qty = one('unitCount', block)
+            for (const {asin, el} of units) {
+                check(wantedLines.has(asin) && !seen.has(asin))
+                seen.add(asin)
+                const qty = one('unitCount', el)
                 if (!qty) return waiting('item quantity')
-                check(quantityMatches(qty, wantedLines.get(blockASIN)))
+                check(quantityMatches(qty, wantedLines.get(asin)))
             }
             check(seen.size === lines.length)
             items = blocks
@@ -899,13 +910,14 @@
                 check(quantityMatches(qty, wantedLines.get(item.dataset.asin)))
             }
             check(seen.size === lines.length)
+            units = items.map(el => ({asin: el.dataset.asin, el}))
             total = one('total', summary)
             shipments = lines.map(line => ({asins: [line.asin], options: [], selected: {label: '', price_cents: 0}}))
         }
         const summaryRows = summaryChecked ? all('totalRow', summary) : []
         if (summaryChecked) {
             const rows = summaryRows
-            const knownLabels = ['Items:', shippingChargeLabel, 'No-Rush Reward:', 'Estimated Regulatory Fees:', 'Estimated GST/HST:', 'Estimated PST/RST/QST:', 'Import Fees Deposit:', 'Import Fees Deposit', 'Order Total:', ...shippingDiscountLabels, ...promotionLabels]
+            const knownLabels = ['Items:', shippingChargeLabel, 'No-Rush Reward:', 'Estimated Regulatory Fees:', 'Estimated GST/HST:', 'Estimated PST/RST/QST:', 'Import Fees Deposit:', 'Import Fees Deposit', 'Order Total:', ...shippingDiscountLabels, ...promotionLabels, ...subscriptionLabels]
             const itemsLabel = /^Items \(\d+\):$/
             const labelKnown = label => knownLabels.includes(label) || itemsLabel.test(label)
             check(rows.length > 0 && rows.every(row => labelKnown(text(row.previousElementSibling))))
@@ -945,6 +957,12 @@
         check(promotionRows.length <= 1)
         const promotionRow = promotionRows[0] ?? null
         if (promotionRow) check(/^(?:--|-\$\d+\.\d{2})$/.test(text(promotionRow)))
+        // An account with a subscription benefit gets this discount on one-time purchases.
+        // Every Subscribe & Save box was checked to be unticked above.
+        const subscriptionRows = summaryRows.filter(row => subscriptionLabels.includes(text(row.previousElementSibling)))
+        check(subscriptionRows.length <= 1)
+        const subscriptionRow = subscriptionRows[0] ?? null
+        if (subscriptionRow) check(/^-\$\d+\.\d{2}$/.test(text(subscriptionRow)))
         const shippingChargeRows = summaryRows.filter(row => text(row.previousElementSibling) === shippingChargeLabel)
         const shippingDiscountRows = summaryRows.filter(row => shippingDiscountLabels.includes(text(row.previousElementSibling)))
         check(shippingChargeRows.length <= 1)
@@ -965,7 +983,8 @@
         const rewardCells = rewardRow ? [rewardRow, rewardRow.previousElementSibling] : []
         const promotionCells = promotionRow ? [promotionRow, promotionRow.previousElementSibling] : []
         const discountCells = shippingDiscountRow && shippingDiscountCents < 0 ? [shippingDiscountRow, shippingDiscountRow.previousElementSibling] : []
-        const hiddenCells = [...rewardCells, ...promotionCells, ...discountCells]
+        const subscriptionCells = subscriptionRow ? [subscriptionRow, subscriptionRow.previousElementSibling] : []
+        const hiddenCells = [...rewardCells, ...promotionCells, ...subscriptionCells, ...discountCells]
         const summaryText = textWithout(summary, hiddenCells)
         check(!/gift[\s-]*(card|certificate)|reward|points|balance|credit|instal+ment|split|financing|affirm|pay later|subscri|recurring|USD|US\$|-\s*\$/i.test(extra+' '+summaryText))
         const amount = text(total)
@@ -996,7 +1015,7 @@
         }
         if (canadianCheckout) {
             if (deliveryLoading()) return waiting('delivery loading')
-            const delivery = deliveryQuote(items, wantedLines)
+            const delivery = deliveryQuote(items, units, wantedLines)
             if (delivery === null) {
                 window.amazonShareQuoteCheck = undefined
                 return waiting('selected delivery option')
@@ -1029,17 +1048,16 @@
             label: text(row.previousElementSibling),
             amount_cents: parseOptionPrice(text(row)) ?? parseDiscountPrice(text(row))
         }))
-        quote.items = items.map(item => {
-            const asin = canadianCheckout ? item.querySelector(asinTestID).textContent.trim() : item.dataset.asin
+        quote.items = units.map(({asin, el}) => {
             const detail = selector => {
-                const matches = visibleMatches(selector, item)
+                const matches = visibleMatches(selector, el)
                 return matches.length === 1 ? text(matches[0]).slice(0, 512) : ''
             }
             return {
                 asin, quantity: wantedLines.get(asin),
-                title: detail('.item-title, [data-testid^="Item_title_"], .a-truncate-cut'),
-                seller: detail('.item-seller, [data-testid^="Item_seller_"]'),
-                price_cents: amountPrice(detail('.item-price, [data-testid^="Item_price_"]'))
+                title: detail('.item-title, .lineitem-title-text, [data-testid^="Item_title_"], .a-truncate-cut'),
+                seller: detail('.item-seller, .lineitem-seller-section, [data-testid^="Item_seller_"]').replace(/^Sold by\s+/, ''),
+                price_cents: amountPrice(detail('.item-price, .lineitem-price-text, [data-testid^="Item_price_"]').replace(/\s*\(.*\)$/, ''))
             }
         })
         const snapshot = JSON.stringify({lines: lines.map(line => [line.asin, line.quantity]), quote})
