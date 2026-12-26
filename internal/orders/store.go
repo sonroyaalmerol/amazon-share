@@ -84,6 +84,7 @@ type order struct {
 	Updated  time.Time       `json:"updated_at"`
 }
 type record struct {
+	Original *requestBody `json:",omitempty"`
 	Order    order
 	AmazonID string
 }

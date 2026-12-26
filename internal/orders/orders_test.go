@@ -567,21 +567,49 @@ func TestDeliveryEmptyListClearsChoicesAndRequotes(t *testing.T) {
 	}
 }
 
-func TestDeliveryUnmatchedChoiceFailsOrder(t *testing.T) {
+func TestDeliveryRejectsUnavailableChoicesWithoutLosingQuote(t *testing.T) {
 	store := &shop{}
 	s := start(t, filepath.Join(t.TempDir(), "db"), family[:1], store, false)
 	id := create(t, s, "k")
-	<-s.wake
-	quoted(t, s, id)
-	store.delivery = []amazon.Choice{{ASINs: []string{"B012345678"}, Option: amazon.Option{Label: "Fastest", PriceCents: 0}}}
-	delivery(t, s, family[0], id, `{"delivery":[{"asins":["B012345678"],"label":"Fastest","price_cents":0}]}`, 202)
-	<-s.wake
-	if err := s.process(t.Context(), false); err != nil {
-		t.Fatal(err)
-	}
+	quoteID := quoted(t, s, id)
+	delivery(t, s, family[0], id, `{"quote":"stale",`+mondayDelivery[1:], 409)
+	delivery(t, s, family[0], id, strings.Replace(mondayDelivery, "Monday", "Fastest", 1), 400)
+	delivery(t, s, family[0], id, strings.Replace(mondayDelivery, "599", "0", 1), 400)
 	o := parse[order](t, request(t, s, family[0], "GET", apiOrders+"/"+id, "", "", 200))
-	if o.Status != failed || o.Quote != nil {
-		t.Fatalf("want an unmatched delivery choice to fail the order without a quote, got status %q quote %+v", o.Status, o.Quote)
+	if o.Status != pending || o.Quote == nil || o.Quote.ID != quoteID {
+		t.Fatal(o)
+	}
+}
+
+func TestSelectionReplacesPendingLinesAndPreservesCreationKey(t *testing.T) {
+	store := &shop{}
+	s := start(t, filepath.Join(t.TempDir(), "db"), family, store, true)
+	id := create(t, s, "edit")
+	path := apiOrders + "/" + id + "/selection"
+	quoteID := quoted(t, s, id)
+	body := `{"quote":"` + quoteID + `","items":[{"asin":"B012345679","quantity":2,"variant":{"size":"L"},"accept_customization_terms":true,"customization":{"Name":"Pat"}}],"address":" New   Place "}`
+	request(t, s, family[1], "POST", path, "", body, 404)
+	request(t, s, family[0], "POST", path, "", strings.Replace(body, quoteID, "old", 1), 409)
+	request(t, s, family[0], "POST", path, "", strings.Replace(body, "true", "false", 1), 400)
+	o := parse[order](t, request(t, s, family[0], "POST", path, "", body, 202))
+	if o.Status != quoting || o.Quote != nil || o.Address != "New Place" || len(o.Items) != 1 || o.Items[0].Quantity != 2 || o.Items[0].Variant["size"] != "L" || o.Items[0].Customization["Name"] != "Pat" {
+		t.Fatal(o)
+	}
+	request(t, s, family[0], "POST", path, "", body, 409)
+	replay := parse[order](t, request(t, s, family[0], "POST", apiOrders, "edit", newOrder, 200))
+	if replay.ID != id || replay.Address != o.Address {
+		t.Fatal(replay)
+	}
+	request(t, s, family[0], "POST", apiOrders, "edit", strings.Replace(newOrder, address, "New Place", 1), 409)
+	s.shop = revisedShop{store}
+	next := quoted(t, s, id)
+	if next == quoteID {
+		t.Fatal("quote reused")
+	}
+	confirm(t, s, family[0], id, quoteID, 409)
+	events := parse[struct{ Events []event }](t, request(t, s, family[0], "GET", "/v1/events?after=3", "", "", 200)).Events
+	if len(events) != 1 || events[0].Order.Quote.ID != next || events[0].Order.Quote.Items[0].Title != "Hat" || *events[0].Order.Quote.Breakdown[0].AmountCents != 1500 {
+		t.Fatal(events)
 	}
 }
 
@@ -1292,4 +1320,39 @@ func TestWorkerDoesNotScanIdleAccounts(t *testing.T) {
 			t.Fatalf("got %d read transactions while idle", scans)
 		}
 	})
+}
+
+func TestDiscoverChoices(t *testing.T) {
+	s := start(t, filepath.Join(t.TempDir(), "db"), family, &shop{}, false)
+	const path = "/v1/products/options"
+	const body = `{"asin":"B012345678","variant":{"size":"L"},"accept_customization_terms":true,"customization":{"Name":"Pat"}}`
+	request(t, s, Member{}, "GET", "/v1/capabilities", "", "", 401)
+	request(t, s, Member{}, "POST", path, "", body, 401)
+	request(t, s, family[0], "POST", path, "", body, 503)
+	s.Catalog = func(_ context.Context, item amazon.Item) (amazon.Product, error) {
+		if item.ASIN != "B012345678" || item.Variant["size"] != "L" || !item.AcceptTerms || item.Customization["Name"] != "Pat" {
+			t.Fatal(item)
+		}
+		price := 1089
+		return amazon.Product{ASIN: item.ASIN, Ready: true, PriceCents: &price, Quantities: []int{1, 2}, Fields: []amazon.Field{{Label: "Name", Type: "text", Selected: "Pat"}}}, nil
+	}
+	limits := parse[map[string]any](t, request(t, s, family[0], "GET", "/v1/capabilities", "", "", 200))
+	if limits["live"] != false || limits["product_options"] != true || limits["max_quantity"] != float64(10) || limits["currency"] != "CAD" || limits["quote_lifetime_seconds"] != float64(900) {
+		t.Fatal(limits)
+	}
+	got := parse[map[string]any](t, request(t, s, family[0], "POST", path, "", body, 200))
+	if got["ready"] != true || got["price_cents"] != float64(1089) || got["quantities"] == nil || got["fields"] == nil {
+		t.Fatal(got)
+	}
+	request(t, s, family[0], "POST", path, "", strings.Replace(body, "true", "false", 1), 400)
+}
+
+type revisedShop struct{ *shop }
+
+func (s revisedShop) Quote(_ context.Context, pair amazon.Pair, lines []amazon.Line, choices []amazon.Choice) (amazon.Quote, error) {
+	if pair.Address != "New Place" || pair.Card != family[0].Card || len(lines) != 1 || lines[0].ASIN != "B012345679" || lines[0].Quantity != 2 || lines[0].Customization["Name"] != "Pat" || len(choices) > 0 {
+		return amazon.Quote{}, errors.New("wrong selection")
+	}
+	amount := 1500
+	return amazon.Quote{TotalCents: amount, Items: []amazon.CheckoutItem{{ASIN: lines[0].ASIN, Quantity: 2, Title: "Hat"}}, Breakdown: []amazon.Charge{{Label: "Items:", AmountCents: &amount}}}, nil
 }

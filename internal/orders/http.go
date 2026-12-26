@@ -43,9 +43,11 @@ func (s *Server) router() *http.ServeMux {
 			fn(w, r, a)
 		})
 	}
+	register("GET /v1/capabilities", s.capabilities)
 	register("POST /v1/orders", s.create)
 	register("POST /v1/products/options", s.options)
 	register("POST /v1/orders/{id}/confirm", s.confirm)
+	register("POST /v1/orders/{id}/selection", s.selection)
 	register("POST /v1/orders/{id}/delivery", s.delivery)
 	register("GET /v1/orders", s.list)
 	register("GET /v1/orders/{id}", s.read)
@@ -76,6 +78,18 @@ func decode(w http.ResponseWriter, r *http.Request, body any) bool {
 	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16384))
 	dec.DisallowUnknownFields()
 	return dec.Decode(body) == nil && dec.Decode(new(any)) == io.EOF
+}
+
+func (s *Server) capabilities(w http.ResponseWriter, _ *http.Request, _ account) {
+	respond(w, http.StatusOK, map[string]any{
+		"live":                   s.live,
+		"product_options":        s.Catalog != nil,
+		"currency":               "CAD",
+		"max_lines":              amazon.MaxLines,
+		"max_quantity":           amazon.MaxQuantity,
+		"max_address_bytes":      maxAddressBytes,
+		"quote_lifetime_seconds": int(lifetime / time.Second),
+	}, nil)
 }
 
 func (s *Server) options(w http.ResponseWriter, r *http.Request, _ account) {
@@ -122,7 +136,11 @@ func (s *Server) create(w http.ResponseWriter, r *http.Request, a account) {
 			if err != nil {
 				return err
 			}
-			if !rec.Order.matches(req) {
+			original := rec.Original
+			if original == nil {
+				original = &rec.Order.requestBody
+			}
+			if !original.matches(req) {
 				return conflict
 			}
 			code = 200
@@ -207,60 +225,87 @@ func (s *Server) confirm(w http.ResponseWriter, r *http.Request, a account) {
 	respond(w, code, o, err)
 }
 
+func (s *Server) selection(w http.ResponseWriter, r *http.Request, a account) {
+	var body struct {
+		Quote   string        `json:"quote"`
+		Items   []amazon.Line `json:"items"`
+		Address string        `json:"address"`
+	}
+	if !decode(w, r, &body) || body.Quote == "" || !amazon.ValidLines(body.Items) {
+		reject(w, http.StatusBadRequest)
+		return
+	}
+	address, err := NormalizeAddress(body.Address)
+	if err != nil {
+		reject(w, http.StatusBadRequest)
+		return
+	}
+	s.requote(w, r, a, body.Quote, func(rec *record) error {
+		if rec.Original == nil {
+			original := rec.Order.requestBody
+			rec.Original = &original
+		}
+		rec.Order.requestBody = requestBody{Items: body.Items, Address: address}
+		return nil
+	})
+}
+
 func (s *Server) delivery(w http.ResponseWriter, r *http.Request, a account) {
 	var body struct {
+		Quote    string          `json:"quote"`
 		Delivery []amazon.Choice `json:"delivery"`
 	}
 	if !decode(w, r, &body) || body.Delivery == nil {
 		reject(w, http.StatusBadRequest)
 		return
 	}
-	var o order
+	s.requote(w, r, a, body.Quote, func(rec *record) error {
+		if !amazon.ValidChoices(rec.Order.Items, body.Delivery) || rec.Order.Quote.Match(body.Delivery) != nil {
+			return invalidChoice
+		}
+		rec.Order.Delivery = body.Delivery
+		return nil
+	})
+}
+
+var invalidChoice = errors.New("invalid delivery choice")
+
+func (s *Server) requote(w http.ResponseWriter, r *http.Request, a account, quoteID string, change func(*record) error) {
+	var rec record
 	stale := false
-	invalid := false
 	err := s.db.Update(func(tx *bolt.Tx) error {
 		b := tx.Bucket(a.key)
-		rec, err := get(b, r.PathValue("id"))
+		var err error
+		rec, err = get(b, r.PathValue("id"))
 		if err != nil {
 			return err
 		}
-		o = rec.Order
-		if o.Status != pending {
+		o := rec.Order
+		if o.Status != pending || o.Quote == nil || quoteID != "" && o.Quote.ID != quoteID {
 			return conflict
 		}
 		if s.stale(o) {
-			if err := s.save(b, &rec, expired); err != nil {
-				return err
-			}
 			stale = true
-			return nil
+			return s.save(b, &rec, expired)
 		}
-		if !amazon.ValidChoices(o.Items, body.Delivery) {
-			invalid = true
-			return nil
-		}
-		rec.Order.Delivery = body.Delivery
-		rec.Order.Quote = nil
-		if err := s.save(b, &rec, quoting); err != nil {
+		if err := change(&rec); err != nil {
 			return err
 		}
-		o = rec.Order
-		return nil
+		rec.Order.Quote = nil
+		return s.save(b, &rec, quoting)
 	})
-	if err != nil {
-		respond(w, http.StatusAccepted, o, err)
-		return
-	}
-	if invalid {
+	if errors.Is(err, invalidChoice) {
 		reject(w, http.StatusBadRequest)
 		return
 	}
-	if stale {
-		reject(w, http.StatusConflict)
-		return
+	if err == nil {
+		if stale {
+			reject(w, http.StatusConflict)
+			return
+		}
+		s.signal()
 	}
-	s.signal()
-	respond(w, http.StatusAccepted, o, nil)
+	respond(w, http.StatusAccepted, rec.Order, err)
 }
 
 func (s *Server) read(w http.ResponseWriter, r *http.Request, a account) {
