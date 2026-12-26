@@ -939,6 +939,23 @@
             }
         }
         const quote = {total_cents: cents, shipping_cents: shippingCents, shipments}
+        quote.breakdown = summaryRows.map(row => ({
+            label: text(row.previousElementSibling),
+            amount_cents: parseOptionPrice(text(row)) ?? parseDiscountPrice(text(row))
+        }))
+        quote.items = items.map(item => {
+            const asin = canadianCheckout ? item.querySelector(asinTestID).textContent.trim() : item.dataset.asin
+            const detail = selector => {
+                const matches = visibleMatches(selector, item)
+                return matches.length === 1 ? text(matches[0]).slice(0, 512) : ''
+            }
+            return {
+                asin, quantity: wantedLines.get(asin),
+                title: detail('.item-title, [data-testid^="Item_title_"], .a-truncate-cut'),
+                seller: detail('.item-seller, [data-testid^="Item_seller_"]'),
+                price_cents: amountPrice(detail('.item-price, [data-testid^="Item_price_"]'))
+            }
+        })
         const snapshot = JSON.stringify({lines: lines.map(line => [line.asin, line.quantity]), quote})
         const now = Date.now()
         const previous = window.amazonShareQuoteCheck

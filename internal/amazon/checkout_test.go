@@ -1173,7 +1173,8 @@ func TestReviewReturnsTotalCents(t *testing.T) {
 	b := testBrowser(t)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/html")
-		io.WriteString(w, reviewPage)
+		page := strings.Replace(reviewPage, "<fieldset", `<span class="item-title">Notebook</span><span class="item-price">$5.10</span><span class="item-seller">Shop</span><fieldset`, 1)
+		io.WriteString(w, strings.Replace(page, orderTotalRow, `<div>Promotion applied::</div><div class="order-summary-line-definition">-$1.00</div>`+orderTotalRow, 1))
 	}))
 	defer server.Close()
 	b.origin = server.URL
@@ -1200,6 +1201,17 @@ func TestReviewReturnsTotalCents(t *testing.T) {
 	var quote Quote
 	if err := json.Unmarshal([]byte(value), &quote); err != nil {
 		t.Fatalf("want preview to return a quote, got %q: %v", value, err)
+	}
+	if len(quote.Items) != 2 || quote.Items[0].ASIN != "B000ABC123" || quote.Items[0].Title != "Notebook" || quote.Items[0].Seller != "Shop" || quote.Items[0].PriceCents == nil || *quote.Items[0].PriceCents != 510 || quote.Items[1].Quantity != 2 || quote.Items[1].PriceCents != nil {
+		t.Fatalf("unexpected review items %+v", quote.Items)
+	}
+	if len(quote.Breakdown) != 5 || quote.Breakdown[2].Label != "Import Fees Deposit" {
+		t.Fatalf("unexpected breakdown %+v", quote.Breakdown)
+	}
+	for i, want := range []int{1000, 0, 10, -100, 1210} {
+		if got := quote.Breakdown[i].AmountCents; got == nil || *got != want {
+			t.Errorf("row %d should be %d cents", i, want)
+		}
 	}
 	if quote.TotalCents != 1210 || len(quote.Shipments) != 2 {
 		t.Fatalf("want quote total 1210 cents with one shipment per line, got %+v", quote)

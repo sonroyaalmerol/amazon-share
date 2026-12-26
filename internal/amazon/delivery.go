@@ -24,10 +24,25 @@ type Choice struct {
 	Option
 }
 
+type Charge struct {
+	Label       string `json:"label"`
+	AmountCents *int   `json:"amount_cents"`
+}
+
+type CheckoutItem struct {
+	ASIN       string `json:"asin"`
+	Quantity   int    `json:"quantity"`
+	Title      string `json:"title,omitempty"`
+	Seller     string `json:"seller,omitempty"`
+	PriceCents *int   `json:"price_cents,omitempty"`
+}
+
 type Quote struct {
-	TotalCents    int        `json:"total_cents"`
-	ShippingCents int        `json:"shipping_cents"`
-	Shipments     []Shipment `json:"shipments"`
+	Breakdown     []Charge       `json:"breakdown,omitempty"`
+	Items         []CheckoutItem `json:"items,omitempty"`
+	TotalCents    int            `json:"total_cents"`
+	ShippingCents int            `json:"shipping_cents"`
+	Shipments     []Shipment     `json:"shipments"`
 }
 
 const maxOptionLabel = 256
