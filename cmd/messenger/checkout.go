@@ -70,6 +70,7 @@ type conversation struct {
 	agent         *shoppingAgent
 	chatUntil     time.Time
 	chatSession   string
+	history       history
 	client        *http.Client
 	db            *sql.DB
 	sender, token string
@@ -126,6 +127,9 @@ func (c *conversation) handle(ctx context.Context, text, messageID string) strin
 		}
 		if command != "" {
 			return c.direct(ctx, command, messageID)
+		}
+		if reply, ok := c.pickPlain(ctx, text); ok {
+			return reply
 		}
 		if greeting(text) {
 			return c.lang.intro() + "\n\n" + c.guide(ctx)

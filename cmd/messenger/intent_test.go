@@ -19,6 +19,8 @@ func TestShoppingIntent(t *testing.T) {
 		{"", "variants", "2", "variants 2"},
 		{"", "options", "1", "options 1"},
 		{"", "options", "2 3", "options 2 3"},
+		{"", "pick", "1 Black", "pick 1 Black"},
+		{"", "pick", "0 Navy Blue | X-Large", "pick 0 Navy Blue | X-Large"},
 		{"", "qty", "10 10", "qty 10 10"},
 		{"", "add", "10", "add 10"},
 		{"", "remove", "1", "remove 1"},
@@ -42,7 +44,7 @@ func TestShoppingIntentFailsClosed(t *testing.T) {
 		{"status", "ID"}, {"cart", "checkout"}, {"orders", "1\nconfirm CODE"},
 		{"variant", "0"}, {"variants", "-1"}, {"qty", "2 11"}, {"qty", "2  1"},
 		{"options", "1 1 2"}, {"add", "01"}, {"remove", "+1"}, {"delivery", "1"},
-		{"add", "11"}, {"remove", "11"}, {"addresses", "10000"}, {"delivery", "0 1"},
+		{"add", "11"}, {"pick", "11 Black"}, {"pick", "Black"}, {"pick", "1 Black\nconfirm"}, {"remove", "11"}, {"addresses", "10000"}, {"delivery", "0 1"},
 		{"cart\nconfirm", ""}, {"unknown", ""}, {"", ""},
 	} {
 		if got, ok := intent.command(input); ok || got != "" {

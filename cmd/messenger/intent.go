@@ -4,6 +4,7 @@ import (
 	"maps"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 )
 
@@ -29,6 +30,7 @@ var (
 		"variant":   regexp.MustCompile("^" + listNumber + "$"),
 		"variants":  pageArgument,
 		"options":   regexp.MustCompile("^" + listNumber + "(?: " + listNumber + ")?$"),
+		"pick":      regexp.MustCompile("^(?:0|" + cartNumber + `)(?: [^\pC]{1,512})?$`),
 		"qty":       regexp.MustCompile("^" + cartNumber + " " + cartNumber + "$"),
 		"add":       quantityArgument,
 		"remove":    quantityArgument,
@@ -61,6 +63,19 @@ func (i shoppingIntent) command(input string) (string, bool) {
 		return i.Action, true
 	}
 	return i.Action + " " + arg, true
+}
+
+// choices splits a pick argument such as "2 Black | Large".
+func (i shoppingIntent) choices() (int, []string) {
+	number, rest, _ := strings.Cut(i.Argument, " ")
+	quantity, _ := strconv.Atoi(number)
+	var choices []string
+	for _, choice := range strings.Split(rest, "|") {
+		if choice = strings.TrimSpace(choice); choice != "" {
+			choices = append(choices, choice)
+		}
+	}
+	return quantity, choices
 }
 
 func groundedASIN(input, arg string) string {

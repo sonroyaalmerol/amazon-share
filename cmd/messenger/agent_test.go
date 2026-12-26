@@ -61,7 +61,7 @@ func TestAgentFallbackAndOptIn(t *testing.T) {
 	})
 	chat := conversation{agent: a, token: "private-token", sender: "private-id", draft: selection{Address: "private-address"}, product: productSelection{Item: item{ASIN: "B012345678"}, Product: product{Ready: true, Title: "private-title"}}}
 	ask := func(text string) string { return chat.handle(t.Context(), text, "msg") }
-	if !strings.HasPrefix(ask("please add two"), notUnderstood) || !strings.Contains(ask("chat on"), "OpenCode Go") {
+	if !strings.HasPrefix(ask("please add two"), notUnderstood) || !strings.Contains(ask("chat on"), "AI reads those messages") {
 		t.Fatal("opt-in failed")
 	}
 	for _, input := range []string{"address\nprivate", "confirm\tprivate", "ask set\n1 private", "ask\nconfirm private", "ask\taddress private", "address: private", "Confirm, private", "ask \"set 1 private\"", "delivery default", "cart", "help", "ping"} {
