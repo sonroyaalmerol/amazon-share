@@ -17,7 +17,7 @@ func sameWords(value, choice string) bool {
 
 func containsWords(value, choice string) bool {
 	split := func(s string) []string {
-		return strings.FieldsFunc(strings.ToLower(s), func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsDigit(r) })
+		return strings.FieldsFunc(accents.Replace(strings.ToLower(s)), func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsDigit(r) })
 	}
 	have, want := split(value), split(choice)
 	for _, word := range want {

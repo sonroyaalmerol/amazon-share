@@ -58,12 +58,13 @@ func (c *conversation) work(ctx context.Context, text, messageID string) (string
 	if !c.loadPlaces(ctx) {
 		return "", false // Without the saved addresses nothing could be hidden.
 	}
+	c.history.begin(time.Now())
+	c.tidyVault() // Before hiding anything new.
 	masked := c.outgoing(text)
 	if place := c.vault.only(masked); place != "" {
 		c.named = place
 	}
 	t := &turn{text: text, masked: masked, messageID: messageID}
-	c.history.begin(time.Now())
 	before := len(c.history.entries)
 	c.history.add("user", chatMessage("user", c.vault.redact(c.state())+"\n\nMember's message: "+masked+c.vault.fits(masked)))
 	start := time.Now()

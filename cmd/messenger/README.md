@@ -101,13 +101,15 @@ Private details are replaced with placeholders before anything is sent, and swap
 | Placeholder | Hides |
 | --- | --- |
 | `[address 1]` | Saved addresses used in earlier orders |
-| `[private 1]` | Parts of those addresses such as a first name or street, email addresses, phone and card numbers, typed street addresses and postal codes, names after words such as `send it to` or `kay`, whole answers to the address question, and text for personalized items |
+| `[private 1]` | Parts of those addresses such as a first name or street, email addresses, handles, birth dates, phone and card numbers, typed street addresses and postal codes, names after words such as `send it to` or `kay`, whole answers to the address question, and text for personalized items |
 | `[link 1]` | Every link except full Amazon product links, which become the product code |
 | `[card]` | Last four digits of the assigned card |
 
 If the saved addresses cannot be read, nothing is sent and the fixed commands apply. The model learns which placeholder belongs to which saved address, but not what either says.
 
-**Masking cannot recognize everything.** A name that is in no saved address and appears in an ordinary sentence, such as "Benny would love this", is sent as written. So are products, prices, dates and everything else a member says about themselves.
+Hidden values are forgotten when the conversation clears. After 300 of them the conversation starts over.
+
+**Masking cannot recognize everything.** A name that is in no saved address and appears in an ordinary sentence, such as "Benny would love this", is sent as written, and so are private words that are misspelled or run together. So are products, prices, dates and everything else a member says about themselves.
 
 The model can use only the tools in [tools.go](tools.go), up to ten rounds per message. It can open only products whose link or code came from the member, an order, a note or another tool. It cannot search Amazon by keyword, run shell commands, browse arbitrary URLs or switch members.
 

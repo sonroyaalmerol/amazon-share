@@ -12,7 +12,7 @@ import (
 )
 
 // vault holds the real values behind the placeholders the model sees. It stays
-// in this process and only grows, so a placeholder never changes its meaning.
+// in this process. A placeholder keeps its meaning as long as the conversation.
 type vault struct {
 	places []string        // Saved addresses, [address 1].
 	hidden []string        // Names, streets, contact details, [private 1].
@@ -27,13 +27,17 @@ var (
 	wordPattern = regexp.MustCompile(`[\pL\pN]+(?:['’][\pL]+)?`)
 	urlPattern  = regexp.MustCompile(`(?i)^\W*(?:https?://|www\.|(?:a\.co|amzn\.to)/)`)
 
-	linkInText = regexp.MustCompile(`(?i)\b(?:https?://|www\.|(?:a\.co|amzn\.to)/)[^\s"'<>()\[\],]+`)
+	linkInText = regexp.MustCompile(`(?i)\b(?:https?://|www\.|(?:[\pL\pN-]+\.)+[a-z]{2,}/)[^\s"'<>()\[\],]+`)
 
 	// Contact details and places that are private wherever they appear.
 	privatePatterns = []*regexp.Regexp{
 		regexp.MustCompile(`[\pL\pN._%+-]+@[\pL\pN-]+(?:\.[\pL\pN-]+)+`),
+		regexp.MustCompile(`(?i)[\pL\pN._%+-]+\s*[(\[]\s*at\s*[)\]]\s*[\pL\pN.-]+`),
 		regexp.MustCompile(`(?i)\b\d+[a-z]?\s+(?:[\pL'.]+\s+){1,3}(?:street|st|avenue|ave|road|rd|drive|boulevard|blvd|crescent|cres|court|lane|ln|terrace|trail|parkway|pkwy|highway|hwy)\b\.?`),
 		regexp.MustCompile(`\b\d+\s+(?:\p{Lu}[\pL'.]*\s+){1,3}(?:Way|Place|Pl|Dr|Ct|Circle|Gate|Square)\b\.?`),
+		regexp.MustCompile(`@[\pL\pN_][\pL\pN_.]{2,}`),
+		// Birth dates. Recent dates stay readable for questions about orders.
+		regexp.MustCompile(`\b(?:19\d{2}|20[01]\d)[-/.]\d{1,2}[-/.]\d{1,2}\b|\b\d{1,2}[-/.]\d{1,2}[-/.](?:19\d{2}|20[01]\d)\b`),
 		regexp.MustCompile(`(?i)\b[a-z]\d[a-z][ -]?\d[a-z]\d\b`),
 		regexp.MustCompile(`(?i)\b(?:unit|apt|apartment|suite)\s*#?\s*\d+[a-z]?\b`),
 		regexp.MustCompile(`\b\d{3}-\d{4}\b|\b\d{5}(?:-\d{4})?\b`),
@@ -41,7 +45,8 @@ var (
 	longNumber = regexp.MustCompile(`(?:^|[^\pL\pN$.,-])\+?\(?\d[\d ().-]{7,}\d\b`)
 
 	// personCue matches words that come right before a person or place.
-	personCue = regexp.MustCompile(`(?i)\b(?:kay|kang|kina|si|sina|name is|name's|named|gift for|(?:send|ship|deliver|mail|address|padala|ipadala|i-?send|i-?deliver|i-?ship)\b[^.?!\n]{0,40}?\b(?:to|for|sa|is))\s+`)
+	selfCue   = regexp.MustCompile(`\b(?i:i['’]?m|this is|it['’]s|ni|nina)\s+(\p{Lu}[\pL'’-]+(?:\s+\p{Lu}[\pL'’-]+){0,2})`)
+	personCue = regexp.MustCompile(`(?i)\b(?:kay|kang|kina|si|sina|name is|name's|named|(?:is|one|some|this|these|those|that|it|them|gift|present|order|\d) for|(?:send|ship|deliver|mail|address|padala|ipadala|i-?send|i-?deliver|i-?ship)\b[^.?!\n]{0,40}?\b(?:to|for|sa|is))\s+`)
 )
 
 func wordSet(words string) map[string]bool {
@@ -67,8 +72,18 @@ var (
 		monday tuesday wednesday thursday friday saturday sunday january february march april may june july august september october november december
 		balay bahay amo amin ila kanila iyo imo ako akin akoa ko ka siya sila diri dito didto doon dayon gihapon rin din pa ug og at ang mga naman muna una
 		order cart total price item items black white red blue brown grey gray green orange pink purple yellow small medium large
-		christmas birthday kids adults men women work school free cheap buy whatever wherever anywhere usual default current new other another different`)
+		christmas birthday kids adults men women work school free cheap buy whatever wherever anywhere usual default current new other another different
+		sale real winter summer cat cats dog dogs babies boy boys girl girls running travel camping sure example outside inside indoor outdoor everyone everybody`)
 )
+
+var accents = strings.NewReplacer("á", "a", "à", "a", "â", "a", "ä", "a", "ã", "a", "å", "a", "é", "e", "è", "e", "ê", "e", "ë", "e",
+	"í", "i", "ì", "i", "î", "i", "ï", "i", "ó", "o", "ò", "o", "ô", "o", "ö", "o", "õ", "o", "ú", "u", "ù", "u", "û", "u", "ü", "u", "ñ", "n", "ç", "c")
+
+// plainWord makes "Peña's" and "pena" the same word.
+func plainWord(word string) string {
+	word = accents.Replace(strings.ToLower(word))
+	return strings.TrimSuffix(strings.TrimSuffix(word, "'s"), "’s")
+}
 
 func (v *vault) learn(orders ...order) {
 	for _, o := range orders {
@@ -86,7 +101,8 @@ func (v *vault) learn(orders ...order) {
 			if v.words == nil {
 				v.words = map[string]bool{}
 			}
-			for _, word := range wordPattern.FindAllString(strings.ToLower(place), -1) {
+			for _, word := range wordPattern.FindAllString(place, -1) {
+				word = plainWord(word)
 				if strings.ContainsFunc(word, unicode.IsLetter) {
 					v.words[word] = !genericPlace[word] && len(word) > 1
 				} else if len(word) > 2 {
@@ -151,6 +167,10 @@ func partOfWord(r rune) bool { return unicode.IsLetter(r) || unicode.IsDigit(r) 
 
 // replaceWhole replaces a value in any letter case, but not inside a longer word.
 func replaceWhole(text, value, with string) string {
+	words := strings.Fields(strings.ToLower(value))
+	if len(words) == 0 || !strings.Contains(strings.ToLower(text), words[0]) {
+		return text // Skips the slow search nearly always.
+	}
 	pattern := regexp.MustCompile(`(?i)` + strings.Join(strings.Fields(regexp.QuoteMeta(value)), `\s+`))
 	return outside(text, func(s string) string {
 		var b strings.Builder
@@ -199,14 +219,14 @@ func (v *vault) hideKnownWords(text string) string {
 	var b strings.Builder
 	last := 0
 	for i := 0; i < len(words); {
-		telling, known := v.words[strings.ToLower(text[words[i][0]:words[i][1]])]
+		telling, known := v.words[plainWord(text[words[i][0]:words[i][1]])]
 		if !known {
 			i++
 			continue
 		}
 		j := i + 1
 		for ; j < len(words) && len(strings.Trim(text[words[j-1][1]:words[j][0]], " ,.#-")) == 0; j++ {
-			more, ok := v.words[strings.ToLower(text[words[j][0]:words[j][1]])]
+			more, ok := v.words[plainWord(text[words[j][0]:words[j][1]])]
 			if !ok {
 				break
 			}
@@ -247,6 +267,15 @@ func (v *vault) mask(text string) string {
 	for _, pattern := range privatePatterns {
 		text = outside(text, func(s string) string { return pattern.ReplaceAllStringFunc(s, v.hide) })
 	}
+	text = outside(text, func(s string) string {
+		return selfCue.ReplaceAllStringFunc(s, func(match string) string {
+			name := selfCue.FindStringSubmatch(match)[1]
+			if first, _, _ := strings.Cut(name, " "); ordinary[strings.ToLower(first)] {
+				return match
+			}
+			return strings.TrimSuffix(match, name) + v.hide(name)
+		})
+	})
 	return outside(text, v.hidePeople)
 }
 
@@ -312,6 +341,30 @@ func (v *vault) reveal(text string) string {
 		}
 		return s
 	})
+}
+
+// maxHidden limits the values kept for one conversation.
+const maxHidden = 300
+
+// tidyVault forgets hidden values once no message refers to them. A full vault
+// also ends the conversation. Saved addresses stay.
+func (c *conversation) tidyVault() {
+	if len(c.vault.hidden)+len(c.vault.links) > maxHidden {
+		c.history = history{last: c.history.last}
+	}
+	if len(c.history.entries) > 0 {
+		return
+	}
+	c.vault.hidden, c.vault.links = nil, nil
+	// The cart may still hold something private.
+	c.vault.learn(order{selection: c.draft})
+	c.vault.learnItem(c.product.Item)
+	for _, s := range c.queue {
+		c.vault.learnItem(s.Item)
+	}
+	if c.active == "" && len(c.draft.Items) == 0 {
+		c.titles, c.images = nil, nil
+	}
 }
 
 // outgoing prepares a member's message for the provider.

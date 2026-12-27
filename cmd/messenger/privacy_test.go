@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"net/http"
 	"strings"
 	"testing"
@@ -26,6 +27,15 @@ func TestPrivateDetailsAreMasked(t *testing.T) {
 		"my card is 4111 1111 1111 1111":                 {"4111", "1111"},
 		"the card ending 4321":                           {"4321"},
 		"new address 77 maple ridge road apt 5, l4c 1a1": {"77", "maple", "apt 5", "l4c"},
+		"ROSA’S place, or rosa's":                        {"ROSA", "rosa"},
+		"this is for benny":                              {"benny"},
+		"two for me and one for benny":                   {"benny"},
+		"find me at fb.com/benny.santos":                 {"benny"},
+		"benny (at) mail.com":                            {"benny", "mail"},
+		"regalo ni Benny":                                {"Benny"},
+		"I'm Benny Santos":                               {"Benny", "Santos"},
+		"message me @benny.s":                            {"benny"},
+		"born 1990-04-12 or 4/12/1990":                   {"1990"},
 		"45 Elm Way":                                     {"45", "Elm"},
 		"order 701-1234567-1234567":                      {"1234567"},
 	} {
@@ -47,6 +57,7 @@ func TestShoppingWordsStayReadable(t *testing.T) {
 		"2 white ones, large", "how much was all these?", "send it to the same address as last time", "send 2 to my place",
 		"what did I order on 2026-12-20", "can you send it to me tomorrow", "is it 100% cotton", "make it 3 instead", "ship it to mama",
 		"padala sa balay", "$1299.99 is a lot", "ASIN B000000001 and B012345678", "just the december ones", "salamat rem",
+		"is this for free", "I'm looking for socks", "it's for my dog",
 	} {
 		if got := testVault().mask(text); got != text {
 			t.Errorf("%q became %q", text, got)
@@ -165,5 +176,28 @@ func TestNamedAddressBeatsTheSuggestion(t *testing.T) {
 	m.replies = []string{uses("get_total", `{}`), says("To [private 1], right?")}
 	if got := c.handle(t.Context(), "yes to lee", "1"); posted || got != "To lee, right?" || !strings.Contains(m.last(), "fits [address 2]") {
 		t.Fatalf("posted %t: %q", posted, got)
+	}
+}
+
+func TestAccentsDoNotMatter(t *testing.T) {
+	v := &vault{}
+	v.learn(order{Matches: []string{"Ana Dela Peña 5 Pine Road"}})
+	if got := v.mask("dela pena"); got != "[private 1]" || v.only(got) != v.places[0] {
+		t.Fatal(got)
+	}
+}
+
+func TestLongChatsStayBounded(t *testing.T) {
+	a := newShoppingAgent("key", "")
+	a.client.Transport = catalogTransport(func(*http.Request) (*http.Response, error) { return eventPage(says("ok")), nil })
+	c := &conversation{agent: a, token: "member", noticed: true, vault: vault{loaded: true}, draft: selection{Address: "Hidden Lane"}}
+	for i := range 3 * maxHidden {
+		c.handle(t.Context(), fmt.Sprintf("mail me at user%d@example.com or https://x.example/%d", i, i), "id")
+		if n := len(c.vault.hidden) + len(c.vault.links); n > maxHidden+3 || c.history.size() > maxBytes+1000 {
+			t.Fatalf("%d hidden values and %d bytes after %d messages", n, c.history.size(), i)
+		}
+		if strings.Contains(c.vault.redact(c.state()), "Hidden Lane") {
+			t.Fatal("typed address exposed after a reset")
+		}
 	}
 }
