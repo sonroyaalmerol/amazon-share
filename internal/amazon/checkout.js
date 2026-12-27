@@ -1071,6 +1071,8 @@
         // This page holds a purchase reference that looks like an order number but is not one.
         return location.pathname.startsWith('/gp/buy/thankyou/') && all('placed').length === 1 ? 'placed' : ''
     }
+    const productLinks = root => [...new Set([...root.querySelectorAll('a[href]')]
+        .map(link => /\/(?:dp|gp\/product)\/([A-Z0-9]{10})(?:\/|$)/.exec(link.pathname ?? '')?.[1]).filter(Boolean))]
     if (step === 'orderList') {
         const entries = all('orderEntry')
         if (!entries.length) {
@@ -1079,8 +1081,7 @@
         return JSON.stringify(entries.map(entry => {
             const ids = text(one('orderEntryID', entry)).match(/\b\d{3}-\d{7}-\d{7}\b/g) ?? []
             check(ids.length === 1)
-            const links = [...entry.querySelectorAll('a[href]')].map(link => new URL(link.href))
-            return {id: ids[0], asins: [...new Set(links.map(link => /\/(?:dp|gp\/product)\/([A-Z0-9]{10})(?:\/|$)/.exec(link.pathname)?.[1]).filter(Boolean))]}
+            return {id: ids[0], asins: productLinks(entry)}
         }))
     }
     const shipmentState = status => {
@@ -1102,7 +1103,15 @@
         check(text(card) === pair.card)
         if (pair.address) check(normalizeAddress(text(one('orderAddress'))) === normalizeAddress(pair.address))
         const timing = /^(?:(?:arriving|out for delivery|delivered|shipped|ordered|order placed|delayed|cancelled|canceled)\s+)((?:(?:today|tomorrow|yesterday|monday|tuesday|wednesday|thursday|friday|saturday|sunday|jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:tember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?|by|on|at|between|and|to|am|pm)\b|\d{1,2}(?:am|pm)?\b|20\d\d\b|[ ,.:–-])+)$/i
+        // A shipment is the largest box around its heading that holds no other heading.
+        const headings = [...document.querySelectorAll(selectors.status)]
+        const shipmentBox = el => {
+            let box = el
+            while (box.parentElement && headings.every(other => other === el || !box.parentElement.contains(other))) box = box.parentElement
+            return box
+        }
         return JSON.stringify(shipments.map(el => ({
+            asins: productLinks(shipmentBox(el)),
             status: shipmentState(el),
             timing: text(el).length <= 96 ? text(el).match(timing)?.[1] : undefined
         })))

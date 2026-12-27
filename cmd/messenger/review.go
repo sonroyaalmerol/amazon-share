@@ -66,18 +66,17 @@ func (c *conversation) status(ctx context.Context, id string) string {
 		}
 		return c.lang.text(tryAgain)
 	}
-	header := o.name(c.lang) + ": " + c.lang.status(o.Status)
 	if o.Status != "pending" && o.Status != "quoting" {
 		if c.active == id {
 			c.active = ""
 			c.clearDraft()
 		}
-		text := header + shipmentLines(c.lang, o.Tracking)
+		text := o.progress(c.lang)
 		switch o.Status {
 		case "review":
-			text += "\n" + c.lang.text("Please ask the person who runs this Amazon account to check it. Don't order it again yet.")
+			text += "\n\n" + c.lang.text("Please ask the person who runs this Amazon account to check it. Don't order it again yet.")
 		case "failed":
-			text += "\n" + c.lang.text("Nothing was bought. Send me the link again if you still want it.")
+			text += "\n\n" + c.lang.text("Nothing was bought. Send me the link again if you still want it.")
 		}
 		if c.active != "" {
 			text += "\n\n" + c.waiting()
@@ -85,7 +84,7 @@ func (c *conversation) status(ctx context.Context, id string) string {
 		return text
 	}
 	if c.active != "" && c.active != id || c.active == "" && len(c.draft.Items) > 0 {
-		return header + "\n" + c.lang.text("You have another cart open. Finish it first, or reply CANCEL to empty it.")
+		return o.progress(c.lang) + "\n\n" + c.lang.text("You have another cart open. Finish it first, or reply CANCEL to empty it.")
 	}
 	c.active = id
 	if o.Status == "quoting" {
@@ -118,7 +117,7 @@ func (c *conversation) status(ctx context.Context, id string) string {
 func (c *conversation) review(o order, caps capabilities) string {
 	q := o.Quote
 	var b strings.Builder
-	b.WriteString(c.lang.text("Here's your order:"))
+	b.WriteString(bold(c.lang.text("Here's your order:")))
 	c.photos = nil
 	for _, l := range o.Items {
 		c.photos = append(c.photos, photo{url: c.images[l.ASIN]})
@@ -175,7 +174,7 @@ func (c *conversation) review(o order, caps capabilities) string {
 		}
 	}
 	b.WriteString("\n" + c.lang.format("Delivery cost: %s", c.price(q.Shipping)))
-	b.WriteString("\n" + c.lang.format("TOTAL: %s Canadian", money(q.Total)))
+	b.WriteString("\n" + bold(c.lang.format("TOTAL: %s Canadian", money(q.Total))))
 	b.WriteString("\n\n" + c.howToBuy())
 	b.WriteString("\n" + c.lang.text("To change the items, reply EDIT. To stop, reply CANCEL."))
 	if len(others) > 0 {

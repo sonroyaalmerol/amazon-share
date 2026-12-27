@@ -88,7 +88,7 @@ func TestRemLanguagePerSender(t *testing.T) {
 	}))
 	notified := false
 	err := pollTracking(t.Context(), db, client, map[string]string{"123": "member"}, func(ctx context.Context, sender string, event orderEvent, msg string) error {
-		notified = strings.Contains(msg, "out for delivery na")
+		notified = strings.Contains(msg, "Out for delivery na")
 		return nil
 	})
 	if !notified || err != nil {

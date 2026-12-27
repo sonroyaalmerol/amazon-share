@@ -217,7 +217,7 @@ Show the fresh quote and get explicit confirmation before sending its ID to the 
 
 ### Follow a purchase
 
-After verification, `tracking` lists each shipment's `status` and any recognized `timing` text, such as `tomorrow`, as seen when the order was updated. The list follows the order details page. Its positions do not identify quote shipments. Changes to shipment details generate events even if the overall status stays the same. A mix of delivered and cancelled shipments ends tracking as `partially_delivered`.
+After verification, `tracking` lists each shipment's `status` and any recognized `timing` text, such as `tomorrow`, as seen when the order was updated. `asins` names the ordered products in that shipment and is absent when the page does not show them. It does not say how many units each shipment holds. The list follows the order details page. Its positions do not identify quote shipments. Changes to shipment details generate events even if the overall status stays the same. A mix of delivered and cancelled shipments ends tracking as `partially_delivered`.
 
 Poll the event feed separately per card. Start at zero, deliver changes in order and persist the last processed cursor after delivery. Deduplicate by card and cursor across retries. The server does not contact messaging platforms. It tracks purchases it placed or reconciled, with no general access to the account's order history.
 

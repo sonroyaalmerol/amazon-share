@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"strings"
 )
 
 type orderEvent struct {
@@ -152,41 +151,23 @@ func pollMember(ctx context.Context, db *sql.DB, client *http.Client, sender, to
 
 func (e orderEvent) notification(lang language) (string, bool) {
 	o := e.Order
-	name := o.name(lang)
-	terminal := false
+	about := "\n\n" + o.itemList(lang)
 	switch o.Status {
 	case "pending":
-		return lang.format("The full price is ready for: %s\nReply ORDERS to see it.", name), false
+		return lang.text("The full price is ready. Reply ORDERS to see it.") + about, false
 	case "review":
-		return lang.format("%s: I'm not sure this order went through. Please ask the person who runs this Amazon account to check, and don't order it again yet.", name), false
+		return lang.text("I'm not sure this order went through. Please ask the person who runs this Amazon account to check, and don't order it again yet.") + about, false
 	case "failed":
 		if o.Problem == "address" {
 			return o.addressProblem(lang), true
 		}
-		return lang.format("%s: Sorry, I couldn't get a total from Amazon. Nothing was bought. Send me the link again to retry.", name), true
+		return lang.text("Sorry, I couldn't get a total from Amazon. Nothing was bought. Send me the link again to retry.") + about, true
 	case "expired":
-		return lang.format("%s: You didn't answer in time, so I let it go. Nothing was bought. Send me the link again if you still want it.", name), true
+		return lang.text("You didn't answer in time, so I let it go. Nothing was bought. Send me the link again if you still want it.") + about, true
 	case "delivered", "partially_delivered", "cancelled":
-		terminal = true
+		return o.progress(lang), true
 	case "ordered", "arriving", "shipped", "out_for_delivery", "delayed":
-	default:
-		return "", false
+		return o.progress(lang), false
 	}
-	return "📦 " + name + ": " + lang.status(o.Status) + shipmentLines(lang, o.Tracking), terminal
-}
-
-func shipmentLines(lang language, shipments []shipmentStatus) string {
-	var b strings.Builder
-	for i, shipment := range shipments {
-		text := lang.status(shipment.Status)
-		if timing := strings.Join(strings.Fields(shipment.Timing), " "); timing != "" {
-			text += ", " + timing
-		}
-		if len(shipments) == 1 {
-			b.WriteString("\n" + text)
-		} else {
-			b.WriteString("\n" + lang.format("Package %d: %s", i+1, text))
-		}
-	}
-	return b.String()
+	return "", false
 }

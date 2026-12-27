@@ -48,7 +48,7 @@ const fixture = `<!doctype html>
 <div data-component="orderId"><span>123-1234567-7654321</span></div>
 <div data-component="shippingAddress"><ul class="a-unordered-list"><li>Alex 32 Main</li></ul></div>
 <div data-component="viewPaymentPlanSummaryWidget"><div class="a-section">Visa 1234</div></div>
-<div data-component="shipmentStatus"><h4 class="od-status-message">Out for delivery today</h4><div class="od-status-message"></div></div>`
+<div><div data-component="shipmentStatus"><h4 class="od-status-message">Out for delivery today</h4><div class="od-status-message"></div></div><a href="/dp/B000ABC123?ref=x">Item</a><a href="/gp/product/B000GHI789">Item</a></div>`
 
 const (
 	customProduct = `<!doctype html><span id="nav-cart-count">0</span>` +
@@ -1685,7 +1685,7 @@ Object.defineProperty(window, 'amazonShareQuoteCheck', {
 				}
 				w.Header().Set("Content-Type", "text/html")
 				if r.URL.Query().Get("orderID") == "123-1234567-7654324" {
-					io.WriteString(w, strings.ReplaceAll(html, id, "123-1234567-7654324")+`<div data-component="shipmentStatus"><h4 class="od-status-message">Delivered to Alex 32 Main</h4></div>`)
+					io.WriteString(w, strings.ReplaceAll(html, id, "123-1234567-7654324")+`<div><div data-component="shipmentStatus"><h4 class="od-status-message">Delivered to Alex 32 Main</h4></div><div><a href="/dp/B000DEF456"><img></a><a href="/dp/B000DEF456">Item</a></div></div>`)
 					return
 				}
 				if r.URL.Query().Get("orderID") == "123-1234567-7654323" {
@@ -1738,6 +1738,9 @@ Object.defineProperty(window, 'amazonShareQuoteCheck', {
 			tracking, err := b.Track(ctx, pair, "123-1234567-7654324")
 			if err != nil || len(tracking) != 2 || tracking[0].Timing != "today" || tracking[1].Status != "delivered" || tracking[1].Timing != "" || tracking.Status() != "" {
 				t.Fatalf("unexpected split tracking %+v: %v", tracking, err)
+			}
+			if !slices.Equal(tracking[0].ASINs, []string{"B000ABC123", "B000GHI789"}) || !slices.Equal(tracking[1].ASINs, []string{"B000DEF456"}) {
+				t.Fatalf("items not matched to their packages: %+v", tracking)
 			}
 			if _, err = b.Status(ctx, pair, "123-1234567-7654324"); err == nil {
 				t.Fatal("mixed shipment states accepted")

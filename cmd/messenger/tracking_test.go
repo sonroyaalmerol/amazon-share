@@ -68,7 +68,7 @@ func TestTrackingResumesAfterSendFailure(t *testing.T) {
 		if sender != "111" || strings.Contains(text, "ours") || strings.Contains(text, "private") || strings.Contains(text, "secret") {
 			t.Fatalf("unexpected notice %q", text)
 		}
-		if calls == 1 && strings.Contains(text, "on its way") {
+		if calls == 1 && strings.Contains(text, "On its way") {
 			return failed
 		}
 		notices = append(notices, text)
@@ -86,7 +86,7 @@ func TestTrackingResumesAfterSendFailure(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if calls != 2 || len(notices) != 3 || !strings.Contains(notices[0], "Reply ORDERS") || !strings.Contains(notices[1], "out for delivery, tomorrow") || !strings.Contains(notices[2], "delivered") {
+	if calls != 2 || len(notices) != 3 || !strings.Contains(notices[0], "Reply ORDERS") || !strings.Contains(notices[1], "*Out for delivery, tomorrow*") || !strings.Contains(notices[2], "Delivered") {
 		t.Fatalf("calls %d, notices %q", calls, notices)
 	}
 }
@@ -178,7 +178,7 @@ func TestTrackingSkipsUnrelatedPagesAndRetriesFeed(t *testing.T) {
 			t.Fatalf("poll %d returned %v", i, err)
 		}
 	}
-	if len(messages) != 3 || !strings.Contains(messages[0], "Nothing was bought") || !strings.Contains(messages[1], "ordered") || !strings.Contains(messages[2], "cancelled") {
+	if len(messages) != 3 || !strings.Contains(messages[0], "Nothing was bought") || !strings.Contains(messages[1], "Ordered") || !strings.Contains(messages[2], "Cancelled") {
 		t.Fatalf("unexpected messages %q", messages)
 	}
 }

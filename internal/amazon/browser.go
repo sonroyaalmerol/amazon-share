@@ -1277,6 +1277,9 @@ func (s *session) submit(approved approvedReview) (string, error) {
 type ShipmentStatus struct {
 	Status string `json:"status"`
 	Timing string `json:"timing,omitempty"`
+	// ASINs are the products linked beside the shipment. The page may also link
+	// products outside the order.
+	ASINs []string `json:"asins,omitempty"`
 }
 
 type Tracking []ShipmentStatus

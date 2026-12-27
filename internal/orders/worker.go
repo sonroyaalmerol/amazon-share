@@ -129,15 +129,36 @@ func (s *Server) track(ctx context.Context, a account, r *record) error {
 		log.Printf("tracking verification unavailable for order %s", o.ID)
 		return nil
 	}
+	keepOrdered(tracking, o.Items)
 	status := tracking.Status()
 	if status == "" || status == "arriving" && (o.Status == "shipped" || o.Status == "out_for_delivery") {
 		status = o.Status
 	}
-	if status == o.Status && slices.Equal(tracking, o.Tracking) {
+	if status == o.Status && slices.EqualFunc(tracking, o.Tracking, sameShipment) {
 		return nil
 	}
 	r.Order.Tracking = tracking
 	return s.update(a, r, status)
+}
+
+// sameShipment ignores products that are missing from the latest page, so a
+// partly loaded page does not count as news.
+func sameShipment(latest, known amazon.ShipmentStatus) bool {
+	return latest.Status == known.Status && latest.Timing == known.Timing &&
+		(len(latest.ASINs) == 0 || slices.Equal(latest.ASINs, known.ASINs))
+}
+
+// keepOrdered drops products that are not part of the order.
+func keepOrdered(tracking amazon.Tracking, lines []amazon.Line) {
+	for i := range tracking {
+		var asins []string
+		for _, line := range lines {
+			if slices.Contains(tracking[i].ASINs, line.Item.ASIN) {
+				asins = append(asins, line.Item.ASIN)
+			}
+		}
+		tracking[i].ASINs = asins
+	}
 }
 
 func (s *Server) update(a account, r *record, status string) error {
@@ -233,6 +254,7 @@ func (s *Server) place(ctx context.Context, a account, r *record) error {
 }
 
 func (s *Server) attach(a account, r *record, id string, tracking amazon.Tracking) error {
+	keepOrdered(tracking, r.Order.Items)
 	status := tracking.Status()
 	if status == "" {
 		status = ordered

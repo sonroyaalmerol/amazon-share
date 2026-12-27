@@ -135,7 +135,7 @@ func TestShoppingConversation(t *testing.T) {
 	send("confirm", "doesn't match")
 	send("Buy "+code("IJKLMNOPqr")+".", "placing your order")
 	send("buy "+code("IJKLMNOPqr"), "no order ready")
-	send("track abc", "on its way", "out for delivery, tomorrow")
+	send("track abc", "*Out for delivery, tomorrow*")
 }
 
 func TestChoosingFromLists(t *testing.T) {
@@ -143,10 +143,10 @@ func TestChoosingFromLists(t *testing.T) {
 	send := script(t,
 		exchange{"/products/options", `{"asin":"B012345678"}`, `{"asin":"B012345678","title":"Mouse","ready":true,` + variants + `}`},
 		exchange{"/products/options", `{"asin":"B012345679","variant":{"color_name":"Orange"}}`, `{"asin":"B012345679","title":"Mouse","ready":true,` + variants + `}`},
-		exchange{"/orders", "", `{"orders":[{"id":"one","address":"Pat 1 Main","status":"delivered","quote":{}},{"id":"two","address":"Lee 2 Main","status":"shipped","quote":{"items":[{"title":"Hat"},{"title":"Sock"}]}}]}`},
-		exchange{"/orders", "", `{"orders":[{"id":"one","address":"Pat 1 Main","status":"delivered","quote":{}},{"id":"two","address":"Lee 2 Main","status":"shipped","quote":{"items":[{"title":"Hat"},{"title":"Sock"}]}}]}`},
+		exchange{"/orders", "", `{"orders":[{"id":"one","address":"Pat 1 Main","status":"delivered","quote":{}},{"id":"two","address":"Lee 2 Main","status":"shipped","items":[{"asin":"B012345671","quantity":2},{"asin":"B012345672","quantity":1}],"quote":{"items":[{"asin":"B012345671","title":"Hat"},{"asin":"B012345672","title":"Sock"}]}}]}`},
+		exchange{"/orders", "", `{"orders":[{"id":"one","address":"Pat 1 Main","status":"delivered","quote":{}},{"id":"two","address":"Lee 2 Main","status":"shipped","items":[{"asin":"B012345671","quantity":2},{"asin":"B012345672","quantity":1}],"quote":{"items":[{"asin":"B012345671","title":"Hat"},{"asin":"B012345672","title":"Sock"}]}}]}`},
 		exchange{"/capabilities", "", preview}, exchange{"/orders", `{"items":[{"asin":"B012345679","quantity":1,"variant":{"color_name":"Orange"}}],"address":"Lee 2 Main"}`, quotingJSON},
-		exchange{"/orders", "", `{"orders":[{"id":"one","address":"Pat 1 Main","status":"delivered","quote":{}},{"id":"two","address":"Lee 2 Main","status":"shipped","quote":{"items":[{"title":"Hat"},{"title":"Sock"}]}}]}`},
+		exchange{"/orders", "", `{"orders":[{"id":"one","address":"Pat 1 Main","status":"delivered","quote":{}},{"id":"two","address":"Lee 2 Main","status":"shipped","items":[{"asin":"B012345671","quantity":2},{"asin":"B012345672","quantity":1}],"quote":{"items":[{"asin":"B012345671","title":"Hat"},{"asin":"B012345672","title":"Sock"}]}}]}`},
 		exchange{"/orders/two", "", `{"id":"two","status":"delivered"}`},
 	)
 	send("asin B012345678", "Selected: Black", "CHOICES")
@@ -156,8 +156,8 @@ func TestChoosingFromLists(t *testing.T) {
 	send("no", "1. Pat 1 Main\n2. Lee 2 Main")
 	send("oo", "find the saved address")
 	send("2", "check the total", "message you")
-	send("orders", "2. Hat and 1 more: on its way")
-	send("2", "delivered")
+	send("orders", "2. *On its way*\n• 2 × Hat\n• 1 × Sock")
+	send("2", "*Delivered*")
 }
 
 func TestUnclearAddressKeepsCart(t *testing.T) {
@@ -229,7 +229,7 @@ func TestEditAndCancelPreview(t *testing.T) {
 		exchange{"/orders/abc", "", pendingQuote("klmnopqrst", time.Minute)}, caps,
 		exchange{"/orders/abc/cancel", `{"quote":"klmnopqrst"}`, `{"id":"abc","status":"cancelled"}`},
 	)
-	send("orders", "waiting for your answer")
+	send("orders", "*Waiting for your answer*")
 	send("1", "practice run")
 	send("buy "+code("abcdefghij"), "practice run")
 	send("yes", "practice run")
@@ -272,7 +272,7 @@ func TestSwitchingOrdersRequiresAnotherReview(t *testing.T) {
 	send := script(t, exchange{"/orders/abc", "", pendingQuote("abcdefghij", time.Minute)}, exchange{"/capabilities", "", liveCaps}, exchange{"/orders/old", "", `{"id":"old","status":"delivered"}`},
 		exchange{"/orders/abc", "", pendingQuote("abcdefghij", time.Minute)}, exchange{"/capabilities", "", liveCaps})
 	send("status abc", "BUY "+code("abcdefghij"))
-	send("status old", "delivered", "waiting on you")
+	send("status old", "*Delivered*", "waiting on you")
 	send("buy "+code("abcdefghij"), "show you the order first", "BUY "+code("abcdefghij"))
 }
 

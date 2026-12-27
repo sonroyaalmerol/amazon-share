@@ -62,6 +62,8 @@ Personalized items need extra commands. Review the linked terms before replying 
 
 Local carts and review codes reset when the client restarts or reloads a session. Resume a submitted quote with `ORDERS` and its number. For a lost quote response in the same chat, reply `YES` again without changing the cart to reuse the request key.
 
+`ORDERS`, `STATUS` and automatic updates name every item. If Amazon splits an order, each package is shown with its own status and items. Headings use Messenger's `*bold*` markup.
+
 Messenger checks for updates every ten seconds while connected. The API checks active shipments roughly every 15 minutes. Messenger saves subscriptions and cursors in `tracking.db` for each sender and token. A restart during delivery can repeat a notice. Rotating a token resets automatic subscriptions for that sender. Order history remains available through the replacement token for the same card.
 
 ## Languages

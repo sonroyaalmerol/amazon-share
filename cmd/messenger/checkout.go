@@ -35,7 +35,10 @@ type shipment struct {
 	Options  []option
 	Selected option
 }
-type shipmentStatus struct{ Status, Timing string }
+type shipmentStatus struct {
+	Status, Timing string
+	ASINs          []string
+}
 type quote struct {
 	ID        string
 	Expires   time.Time `json:"expires_at"`
@@ -510,23 +513,6 @@ func (l line) describe(title string) string {
 	return text
 }
 
-func (o order) name(lang language) string {
-	if o.Quote == nil {
-		return lang.text("Your order")
-	}
-	for i, item := range o.Quote.Items {
-		if item.Title == "" {
-			continue
-		}
-		name := shortTitle(item.Title, 45)
-		if rest := len(o.Quote.Items) - 1; i == 0 && rest > 0 {
-			return lang.format("%s and %d more", name, rest)
-		}
-		return name
-	}
-	return lang.text("Your order")
-}
-
 func (c *conversation) loadOrders(ctx context.Context) ([]order, error) {
 	var list struct{ Orders []order }
 	err := api(ctx, c.client, c.token, "/orders", "", nil, &list)
@@ -562,8 +548,10 @@ func (c *conversation) loadAddresses(ctx context.Context) error {
 }
 
 func (c *conversation) page(lines []string, arg, command string) string {
-	const size = 8
-	page := 1
+	size, page := 8, 1
+	if command == "orders" {
+		size = 5 // Each order lists all its items.
+	}
 	if arg != "" {
 		page, _ = strconv.Atoi(arg)
 	}
@@ -608,17 +596,13 @@ func (c *conversation) listOrders(ctx context.Context, arg string) string {
 	var lines []string
 	for _, o := range orders {
 		c.orders = append(c.orders, o.ID)
-		name := o.name(c.lang)
-		if !o.Created.IsZero() {
-			name += " (" + o.Created.Format("Jan 2") + ")"
-		}
-		lines = append(lines, name+": "+c.lang.status(o.Status))
+		lines = append(lines, o.summary(c.lang)+"\n")
 	}
 	if len(lines) == 0 {
 		return c.lang.text("You don't have any orders yet. Send me an Amazon link to start one.")
 	}
 	c.step = askOrder
-	return c.lang.text("Your orders:") + "\n" + c.page(lines, arg, "orders") + "\n" + c.lang.text("Reply with a number to see that order.")
+	return bold(c.lang.text("Your orders:")) + "\n\n" + c.page(lines, arg, "orders") + c.lang.text("Reply with a number to see that order.")
 }
 
 const unavailable = "Sorry, I'm having trouble right now. Please try again in a few minutes."
