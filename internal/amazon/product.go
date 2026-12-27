@@ -5,7 +5,9 @@ import (
 	_ "embed"
 	"encoding/json"
 	"errors"
+	"log"
 	"maps"
+	"net/http"
 	"os"
 	"strings"
 	"time"
@@ -118,6 +120,26 @@ func Discover(ctx context.Context, binary string, item Item) (Product, error) {
 	if !item.Valid() {
 		return Product{}, errors.New("invalid item")
 	}
+	return discover(ctx, item, http.DefaultTransport, func() (Product, error) {
+		return discoverRendered(ctx, binary, item)
+	})
+}
+
+// discover reads the public page and falls back to a rendered one when that
+// fails or the item needs its interactive form.
+func discover(ctx context.Context, item Item, transport http.RoundTripper, rendered func() (Product, error)) (Product, error) {
+	if !item.AcceptTerms {
+		p, err := discoverCatalog(ctx, item, transport)
+		if err == nil || ctx.Err() != nil {
+			return p, err
+		}
+		log.Printf("Product lookup without the browser failed, using the browser: %v", err)
+	}
+	return rendered()
+}
+
+// discoverRendered reads the product in a temporary signed-out browser.
+func discoverRendered(ctx context.Context, binary string, item Item) (Product, error) {
 	dir, err := os.MkdirTemp("", "amazon-share-catalog-")
 	if err != nil {
 		return Product{}, err

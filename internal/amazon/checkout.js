@@ -1030,19 +1030,6 @@
                 }
             }
         }
-        const confirmed = state.quoted ?? []
-        if (confirmed.length) {
-            check(confirmed.length === shipments.length)
-            for (const want of confirmed) {
-                const matches = shipments.filter(shipment => sameASINs(shipment.asins, want.asins))
-                check(matches.length === 1)
-                const got = matches[0]
-                check(got.selected.label === want.selected.label && got.selected.price_cents === want.selected.price_cents)
-                for (const option of want.options ?? []) {
-                    check(got.options.some(offered => offered.label === option.label && offered.price_cents === option.price_cents))
-                }
-            }
-        }
         const quote = {total_cents: cents, shipping_cents: shippingCents, shipments}
         quote.breakdown = summaryRows.map(row => ({
             label: text(row.previousElementSibling),
@@ -1069,8 +1056,9 @@
         }
         if (now - previous.at < quoteSettleMs) return wakeAfter(previous.at + quoteSettleMs - now)
         window.amazonShareQuoteCheck = undefined
-        if (state.maxTotalCents > 0) check(cents <= state.maxTotalCents)
-        if (step === 'preview') return JSON.stringify(quote)
+        const current = JSON.stringify(quote)
+        if (step === 'preview') return current
+        check(state.arg === current)
         click(submit)
         return String(cents)
     }

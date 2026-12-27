@@ -103,7 +103,7 @@ test -e config.json || install -m 600 config.example.json config.json
 ./amazon-share token
 ```
 
-[Configure members](#configure-members), then run `./amazon-share serve`. To use another configuration file, run `./amazon-share -config /private/path/config.json serve`. Install [Hexium](internal/amazon/README.md) before using browser commands or requesting products and quotes.
+[Configure members](#configure-members), then run `./amazon-share serve`. To use another configuration file, run `./amazon-share -config /private/path/config.json serve`. Install [Hexium](internal/amazon/README.md) for account operations, quotes, tracking and interactive customization. Most standard product lookups work without Hexium, which remains their fallback.
 
 ## Configure members
 
@@ -166,9 +166,9 @@ curl -sS -H "Authorization: Bearer $TOKEN" "$base/events?after=0"
 
 Call `GET /v1/capabilities` with the member token before showing checkout controls. The response gives `live`, `card_last_four`, `product_options`, `currency`, `max_lines`, `max_quantity`, `max_address_bytes` and `quote_lifetime_seconds`. A configured catalog can still be busy (503). An unverifiable product or selection returns 422.
 
-1. Send `{"asin":"B012345678"}` to `POST /v1/products/options`. Use the exact ten-character uppercase ASIN. Discovery uses a separate signed-out profile.
+1. Send `{"asin":"B012345678"}` to `POST /v1/products/options`. Use the exact ten-character uppercase ASIN. The CLI and API fetch public product HTML with Colly and parse it with goquery. They send no account cookies. If that page is an interstitial, a redirect or cannot be verified, the lookup is repeated in a temporary signed-out Hexium profile and the log says why. Prices, quantities and `ready` reflect the signed-out page and can change at checkout.
 2. Choose an entry in `variants`, keyed by ASIN. Send that ASIN and its full map as `variant` to check the selected product, as in [shirts.json](examples/shirts.json). Recheck each variant for availability and price. When present, `quantities` lists enabled numeric choices within the service limit on the product page. Checkout verifies the requested quantity.
-3. If `customizable` is true, get consent before sending `accept_customization_terms: true`. The response then includes `fields` with `label`, `type`, `required` and, where applicable, `values`, `selected` and `max_length`. Send a `customization` map from labels to text or enabled choices, including defaults you intend to keep. See [hat.json](examples/hat.json). Repeat discovery to check dependent fields and `ready`. Check `unsupported` for problems such as file uploads.
+3. If `customizable` is true, get consent before sending `accept_customization_terms: true`. That request opens a temporary signed-out Hexium profile for the interactive form. The response then includes `fields` with `label`, `type`, `required` and, where applicable, `values`, `selected` and `max_length`. Send a `customization` map from labels to text or enabled choices, including defaults you intend to keep. See [hat.json](examples/hat.json). Repeat discovery to check dependent fields and `ready`. Check `unsupported` for problems such as file uploads.
 
 Along with `asin` and `title`, the response can include the following fields when the page supplies them.
 

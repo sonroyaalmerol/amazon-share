@@ -443,24 +443,20 @@ type checkoutState struct {
 	Lines                   []Line            `json:"lines"`
 	Owned                   []ownedRow        `json:"owned"`
 	Choices                 []Choice          `json:"choices"`
-	Quoted                  []Shipment        `json:"quoted"`
-	MaxTotalCents           int               `json:"maxTotalCents"`
 	Arg                     string            `json:"arg"`
 	QuoteSettleMs           int64             `json:"quoteSettleMs"`
 	CardChangeMs            int64             `json:"cardChangeMs"`
 }
 
 type session struct {
-	page          *rod.Page
-	browser       *Browser
-	pair          Pair
-	lines         []Line
-	owned         []ownedRow
-	order         string
-	choices       []Choice
-	quoted        []Shipment
-	maxTotalCents int
-	findAddress   bool
+	page        *rod.Page
+	browser     *Browser
+	pair        Pair
+	lines       []Line
+	owned       []ownedRow
+	order       string
+	choices     []Choice
+	findAddress bool
 }
 
 func (s *session) close() {
@@ -586,8 +582,6 @@ func (s *session) stepArg(name, arg string) (string, error) {
 		Lines:                   s.lines,
 		Owned:                   s.owned,
 		Choices:                 s.choices,
-		Quoted:                  s.quoted,
-		MaxTotalCents:           s.maxTotalCents,
 		Arg:                     arg,
 		QuoteSettleMs:           s.browser.limits.quoteSettleMs(),
 		CardChangeMs:            s.browser.limits.cardChangeMs(),
@@ -931,13 +925,6 @@ var (
 	errOrderRowUnticked  = fmt.Errorf("%w: an order row is not ticked before submit", errVerification)
 )
 
-type checkoutAction bool
-
-const (
-	quoteOnly     checkoutAction = false
-	purchaseOrder checkoutAction = true
-)
-
 func (b *Browser) Place(ctx context.Context, pair Pair, lines []Line, confirmed Quote) (string, error) {
 	if confirmed.TotalCents <= 0 || len(confirmed.Shipments) == 0 {
 		return "", errQuoteRequired
@@ -955,73 +942,26 @@ func (b *Browser) Place(ctx context.Context, pair Pair, lines []Line, confirmed 
 	if err := confirmed.Match(choices); err != nil {
 		return "", fmt.Errorf("%w: %w", errVerification, err)
 	}
-	return b.checkout(ctx, &pair, lines, choices, confirmed.Shipments, confirmed.TotalCents, purchaseOrder)
+	result, err := b.checkout(ctx, pair, lines, choices, &confirmed)
+	return result.id, err
 }
 
 func (b *Browser) Quote(ctx context.Context, pair Pair, lines []Line, choices []Choice) (Quote, error) {
-	value, err := b.checkout(ctx, &pair, lines, choices, nil, 0, quoteOnly)
-	if err != nil {
-		return Quote{}, err
-	}
-	var quote Quote
-	if err := json.Unmarshal([]byte(value), &quote); err != nil {
-		return Quote{}, fmt.Errorf("%w: quote payload", errVerification)
-	}
-	quote.Address = pair.Address
-	if err := quote.Match(choices); err != nil {
-		return Quote{}, fmt.Errorf("%w: %w", errVerification, err)
-	}
-	return quote, nil
+	result, err := b.checkout(ctx, pair, lines, choices, nil)
+	return result.quote, err
 }
 
-func (b *Browser) checkout(ctx context.Context, pair *Pair, lines []Line, choices []Choice, quoted []Shipment, maxTotalCents int, action checkoutAction) (string, error) {
+func (b *Browser) checkout(ctx context.Context, pair Pair, lines []Line, choices []Choice, confirmed *Quote) (checkoutResult, error) {
 	if !ValidLines(lines) || pair.Address == "" || pair.Card == "" || !ValidChoices(lines, choices) {
-		return "", errors.New("invalid order parameters")
+		return checkoutResult{}, errors.New("invalid order parameters")
 	}
 	p, err := b.openTab(ctx, b.origin+cartPath)
 	if err != nil {
-		return "", err
+		return checkoutResult{}, err
 	}
-	s := session{page: p, browser: b, pair: *pair, lines: lines, choices: choices, quoted: quoted, maxTotalCents: maxTotalCents, findAddress: action == quoteOnly}
+	s := session{page: p, browser: b, pair: pair, lines: lines, choices: choices, findAddress: confirmed == nil}
 	defer s.close()
-	saved, err := s.cartSave(ctx)
-	if err != nil {
-		return "", s.restoreCart(ctx, nil, saved, err)
-	}
-	for _, line := range lines {
-		if err = s.addLine(ctx, line); err != nil {
-			return "", s.releaseCart(ctx, nil, saved, err)
-		}
-	}
-	remembered, err := s.cartSelect(ctx)
-	if err != nil {
-		return "", s.releaseCart(ctx, remembered, saved, err)
-	}
-	quote, err := s.review()
-	pair.Address = s.pair.Address
-	if err != nil {
-		return "", s.releaseCart(ctx, remembered, saved, err)
-	}
-	if err := s.cartTicksOwned(ctx); err != nil {
-		return "", s.releaseCart(ctx, remembered, saved, errors.Join(errNotSubmitted, err))
-	}
-	if action == quoteOnly {
-		if err := s.releaseCart(ctx, remembered, saved, nil); err != nil {
-			return "", err
-		}
-		return quote, nil
-	}
-	id, err := s.submit()
-	if errors.Is(err, errNotSubmitted) {
-		return "", s.releaseCart(ctx, remembered, saved, err)
-	}
-	if err != nil {
-		return "", s.restoreCart(ctx, remembered, saved, err)
-	}
-	if restoreErr := s.restoreCart(ctx, remembered, saved, nil); restoreErr != nil {
-		log.Printf("Order placed, but %v", restoreErr)
-	}
-	return id, nil
+	return runCheckout(ctx, &s, lines, choices, confirmed)
 }
 
 func (s *session) addLine(ctx context.Context, line Line) error {
@@ -1220,23 +1160,23 @@ func (s *session) resolveAddress() error {
 	return nil
 }
 
-func (s *session) review() (string, error) {
+func (s *session) review() (checkoutReview, error) {
 	for _, step := range []string{"checkout", addressStep, cardStep} {
 		action, err := s.step(step)
 		if err != nil {
-			return "", err
+			return checkoutReview{}, err
 		}
 		if action == editAction {
 			find := step == addressStep && s.findAddress
 			if find {
 				if err := s.resolveAddress(); err != nil {
-					return "", err
+					return checkoutReview{}, err
 				}
 			}
 			for _, suffix := range []string{"Choose", "Apply", "Verify"} {
 				result, err := s.step(step + suffix)
 				if err != nil {
-					return "", err
+					return checkoutReview{}, err
 				}
 				if find && suffix == "Verify" && result != "ok" {
 					s.pair.Address = result
@@ -1244,10 +1184,30 @@ func (s *session) review() (string, error) {
 			}
 		}
 	}
-	return s.step("preview")
+	return s.readReview()
+}
+
+func (s *session) readReview() (checkoutReview, error) {
+	value, err := s.step("preview")
+	if err != nil {
+		return checkoutReview{}, err
+	}
+	var quote Quote
+	if err := json.Unmarshal([]byte(value), &quote); err != nil {
+		return checkoutReview{}, fmt.Errorf("%w: quote payload", errVerification)
+	}
+	quote.Address = s.pair.Address
+	return checkoutReview{quote: quote, snapshot: value}, nil
 }
 
 func (s *session) cartTicksOwned(ctx context.Context) error {
+	if s.findAddress {
+		rows, err := s.readCartHTML(ctx)
+		if err != nil {
+			return fmt.Errorf("%w: cart unreadable before quote: %w", errVerification, err)
+		}
+		return checkTicksOwned(rows, s.owned)
+	}
 	p, err := s.browser.openTab(ctx, s.browser.origin+cartPath)
 	if err != nil {
 		return fmt.Errorf("%w: cart unreadable before submit: %w", errVerification, err)
@@ -1263,19 +1223,19 @@ func (s *session) cartTicksOwned(ctx context.Context) error {
 }
 
 func checkTicksOwned(rows []cartRow, owned []ownedRow) error {
-	want := make(map[string]int, len(owned))
+	want := make(map[string]ownedRow, len(owned))
 	for _, own := range owned {
-		want[own.RowID] = own.Units
+		want[own.RowID] = own
 	}
 	for _, row := range rows {
 		if !row.Ticked {
 			continue
 		}
-		units, ok := want[row.ID]
-		if !ok {
+		own, ok := want[row.ID]
+		if !ok || own.ASIN != row.ASIN {
 			return errOutsideRowTicked
 		}
-		if units != row.Quantity {
+		if own.Units != row.Quantity {
 			return errOrderRowQuantity
 		}
 		delete(want, row.ID)
@@ -1286,8 +1246,11 @@ func checkTicksOwned(rows []cartRow, owned []ownedRow) error {
 	return nil
 }
 
-func (s *session) submit() (string, error) {
-	if _, err := s.step("submit"); err != nil {
+func (s *session) submit(approved approvedReview) (string, error) {
+	if approved == "" {
+		return "", errors.Join(errNotSubmitted, errVerification)
+	}
+	if _, err := s.stepArg("submit", string(approved)); err != nil {
 		if errors.Is(err, errStepNotRun) {
 			return "", errors.Join(errNotSubmitted, err)
 		}

@@ -876,12 +876,21 @@ func TestSubmitRespectsTotalCeiling(t *testing.T) {
 				t.Fatal(err)
 			}
 			s := session{
-				page: p, browser: b, maxTotalCents: tc.maxCents,
+				page: p, browser: b,
 				pair:  Pair{savedAddress, "Example MasterCard® •••• 1234"},
 				lines: lines,
 			}
 			defer s.close()
-			value, err := s.step("submit")
+			review, err := s.readReview()
+			if err != nil {
+				t.Fatal(err)
+			}
+			confirmed := Quote{TotalCents: tc.maxCents, Shipments: review.quote.Shipments}
+			approved, err := review.approve(lines, nil, &confirmed)
+			var value string
+			if err == nil {
+				value, err = s.stepArg("submit", string(approved))
+			}
 			if (err != nil) != tc.wantErr || (!tc.wantErr && value != "1210") {
 				t.Fatalf("want submit result %q with error %v for ceiling %d, got %q, %v", "1210", tc.wantErr, tc.maxCents, value, err)
 			}
@@ -968,12 +977,21 @@ func TestSubmitRequiresConfirmedQuote(t *testing.T) {
 				t.Fatal(err)
 			}
 			s := session{
-				page: p, browser: b, maxTotalCents: tc.maxCents, quoted: tc.quoted,
+				page: p, browser: b,
 				pair:  Pair{savedAddress, "Example MasterCard® •••• 1234"},
 				lines: lines,
 			}
 			defer s.close()
-			value, err := s.step("submit")
+			review, err := s.readReview()
+			if err != nil {
+				t.Fatal(err)
+			}
+			confirmed := Quote{TotalCents: tc.maxCents, Shipments: tc.quoted}
+			approved, err := review.approve(lines, nil, &confirmed)
+			var value string
+			if err == nil {
+				value, err = s.stepArg("submit", string(approved))
+			}
 			if (err != nil) != tc.wantErr {
 				t.Fatalf("want error %v for %s, got %v with value %q", tc.wantErr, tc.name, err, value)
 			}
@@ -1452,5 +1470,43 @@ func TestNonCanadianCheckoutShippingCents(t *testing.T) {
 				t.Fatalf("want total 1210 and shipping %d cents, got %d and %d", tc.want, quote.TotalCents, quote.ShippingCents)
 			}
 		})
+	}
+}
+
+func TestChangedReviewCannotSubmit(t *testing.T) {
+	b := testBrowser(t)
+	var attempts atomic.Int32
+	useOrigin(t, b, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/submitted" {
+			attempts.Add(1)
+			return
+		}
+		io.WriteString(w, reviewPage)
+	}))
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	p, err := b.client.Context(ctx).Page(proto.TargetCreateTarget{URL: b.origin + "/checkout/p/test/spc"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := session{browser: b, page: p, lines: twoLines(), pair: Pair{savedAddress, "Example MasterCard® •••• 1234"}}
+	defer s.close()
+	review, err := s.readReview()
+	if err != nil {
+		t.Fatal(err)
+	}
+	confirmed := review.quote
+	approved, err := review.approve(s.lines, nil, &confirmed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.Eval(`()=>{document.querySelector('#subtotals-marketplace-table .order-summary-line-definition').innerText='$9.50'}`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.submit(approved); !errors.Is(err, errNotSubmitted) || !errors.Is(err, errVerification) {
+		t.Fatalf("changed breakdown accepted: %v", err)
+	}
+	if attempts.Load() != 0 {
+		t.Fatal("unexpected submit after review changed")
 	}
 }
