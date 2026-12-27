@@ -76,6 +76,11 @@ type conversation struct {
 	noticed       bool
 	met           bool
 	chatSession   string
+	places        []string
+	card          string
+	seen          string
+	seenAt        time.Time
+	received      time.Time
 	history       history
 	client        *http.Client
 	db            *sql.DB
@@ -127,6 +132,20 @@ func (c *conversation) handle(ctx context.Context, text, messageID string) strin
 		return c.lang.text(noCardLink)
 	}
 	if c.token != "" {
+		if reply := c.switchChat(ctx, text); reply != "" {
+			return reply
+		}
+		words, natural := text, c.natural()
+		if first, rest, _ := strings.Cut(text, " "); !natural && strings.EqualFold(first, "ask") {
+			words, natural = strings.TrimSpace(rest), c.agent != nil && strings.TrimSpace(rest) != ""
+		}
+		if natural && words != "" && plainWords(words) != "ping" {
+			c.followLanguage(ctx, words)
+			if reply, ok := c.converse(ctx, words, messageID); ok {
+				return reply
+			}
+		}
+		// Without the model, fixed commands and short answers still work.
 		if c.step != c.nudged {
 			c.nudged = ""
 		}
@@ -155,29 +174,12 @@ func (c *conversation) handle(ctx context.Context, text, messageID string) strin
 		if reply, ok := c.sharedProduct(ctx, text); ok {
 			return reply
 		}
-		if c.agent != nil && !c.chatOff && conversational(text) {
-			return c.chat(ctx, text)
-		}
 	}
 	reply := c.direct(ctx, text, messageID)
 	if reply != "" || c.token == "" {
 		return reply
 	}
-	return c.chat(ctx, text)
-}
-
-func conversational(text string) bool {
-	cmd, arg, _ := strings.Cut(strings.ToLower(text), " ")
-	if arg == "" || cmd == "delivery" && arg == "default" {
-		return false
-	}
-	switch cmd {
-	case "add", "remove", "buy", "variant", "variants", "options", "qty", "orders", "addresses", "delivery", "cart", "product":
-		return strings.ContainsAny(arg, "abcdefghijklmnopqrstuvwxyz")
-	case "status", "track":
-		return !orderID.MatchString(strings.TrimSpace(arg))
-	}
-	return false
+	return c.unread()
 }
 
 func (c *conversation) direct(ctx context.Context, text, messageID string) string {
@@ -516,6 +518,7 @@ func (l line) describe(title string) string {
 func (c *conversation) loadOrders(ctx context.Context) ([]order, error) {
 	var list struct{ Orders []order }
 	err := api(ctx, c.client, c.token, "/orders", "", nil, &list)
+	c.knowPlaces(list.Orders...)
 	return list.Orders, err
 }
 
@@ -602,7 +605,11 @@ func (c *conversation) listOrders(ctx context.Context, arg string) string {
 		return c.lang.text("You don't have any orders yet. Send me an Amazon link to start one.")
 	}
 	c.step = askOrder
-	return bold(c.lang.text("Your orders:")) + "\n\n" + c.page(lines, arg, "orders") + c.lang.text("Reply with a number to see that order.")
+	list := bold(c.lang.text("Your orders:")) + "\n\n" + c.page(lines, arg, "orders")
+	if c.lang != c.lang.base() {
+		return strings.TrimSpace(list)
+	}
+	return list + c.lang.text("Reply with a number to see that order.")
 }
 
 const unavailable = "Sorry, I'm having trouble right now. Please try again in a few minutes."
@@ -610,6 +617,9 @@ const unavailable = "Sorry, I'm having trouble right now. Please try again in a 
 func (c *conversation) capabilities(ctx context.Context) (capabilities, bool) {
 	var caps capabilities
 	err := api(ctx, c.client, c.token, "/capabilities", "", nil, &caps)
+	if len(caps.Card) == 4 {
+		c.card = caps.Card
+	}
 	return caps, err == nil && caps.Currency == "CAD"
 }
 
@@ -729,5 +739,6 @@ func (c *conversation) load(ctx context.Context, id string) (order, error) {
 	if err == nil && (o.ID != id || o.Status == "") {
 		err = httpError(502)
 	}
+	c.knowPlaces(o)
 	return o, err
 }

@@ -31,6 +31,20 @@ type product struct {
 	Fields        []productField               `json:"fields"`
 	Ready         bool                         `json:"ready"`
 	Unsupported   string                       `json:"unsupported"`
+
+	// Read by the shopping model to answer questions.
+	Byline         string            `json:"byline,omitempty"`
+	Rating         float64           `json:"rating,omitempty"`
+	RatingCount    int               `json:"rating_count,omitempty"`
+	Features       []string          `json:"features,omitempty"`
+	Description    string            `json:"description,omitempty"`
+	Specifications map[string]string `json:"specifications,omitempty"`
+	ListPrice      string            `json:"list_price,omitempty"`
+	Availability   string            `json:"availability,omitempty"`
+	Seller         string            `json:"seller,omitempty"`
+	ShipsFrom      string            `json:"ships_from,omitempty"`
+	Delivery       string            `json:"delivery,omitempty"`
+	Returns        string            `json:"returns,omitempty"`
 }
 
 type productField struct {

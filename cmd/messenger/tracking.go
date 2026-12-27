@@ -55,9 +55,24 @@ func unwatchOrder(ctx context.Context, db *sql.DB, sender, token, orderID string
 	return err
 }
 
-func orderNotifications(chats map[string]*conversation, send func(context.Context, string, string) error) notifyMember {
+func orderNotifications(chats map[string]*conversation, reply func(context.Context, string, string) error) notifyMember {
 	return func(ctx context.Context, sender string, event orderEvent, text string) error {
+		send := reply
 		chat := chats[sender]
+		if chat != nil && chat.natural() {
+			chat.knowPlaces(event.Order)
+			chat.plainly(func() { text, _ = event.notification(chat.lang) })
+			deliver := send
+			send = func(ctx context.Context, sender, text string) error {
+				err := deliver(ctx, sender, text)
+				if err == nil {
+					chat.heard(text)
+				}
+				return err
+			}
+			chat.lang = chat.lang.plain()
+			defer func() { chat.lang = chat.lang.base() }()
+		}
 		if chat != nil {
 			if chat.retry(event.Order) && event.Order.Problem != "address" {
 				return send(ctx, sender, chat.lang.text(tryAgain))

@@ -30,9 +30,14 @@ func (c *conversation) price(cents int) string {
 	return money(cents)
 }
 
+const askToBuy = "Should I buy it? Just tell me, or let me know what to change."
+
 func (c *conversation) howToBuy() string {
 	if !c.live {
 		return c.lang.text("This is only a practice run. Buying is turned off, so nothing will be charged.")
+	}
+	if c.lang != c.lang.base() {
+		return c.lang.text(askToBuy)
 	}
 	return c.lang.format("To buy it, reply BUY %s", c.reviewed.code())
 }
@@ -176,9 +181,15 @@ func (c *conversation) review(o order, caps capabilities) string {
 	b.WriteString("\n" + c.lang.format("Delivery cost: %s", c.price(q.Shipping)))
 	b.WriteString("\n" + bold(c.lang.format("TOTAL: %s Canadian", money(q.Total))))
 	b.WriteString("\n\n" + c.howToBuy())
-	b.WriteString("\n" + c.lang.text("To change the items, reply EDIT. To stop, reply CANCEL."))
+	if change := c.lang.text("To change the items, reply EDIT. To stop, reply CANCEL."); c.lang == c.lang.base() {
+		b.WriteString("\n" + change)
+	}
 	if len(others) > 0 {
-		b.WriteString("\n\n" + c.lang.text("For a different delivery, reply with its number:") + "\n" + strings.Join(others, "\n"))
+		heading := c.lang.text("For a different delivery, reply with its number:")
+		if c.lang != c.lang.base() {
+			heading = c.lang.text("Other delivery choices:")
+		}
+		b.WriteString("\n\n" + heading + "\n" + strings.Join(others, "\n"))
 	}
 	minutes := int((time.Until(q.Expires) + time.Minute - 1) / time.Minute)
 	b.WriteString("\n\n" + c.lang.format("This price is good for the next %d min.", minutes))

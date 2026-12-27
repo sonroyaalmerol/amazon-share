@@ -60,9 +60,6 @@ func resolveShortLink(ctx context.Context, transport http.RoundTripper, link str
 
 func (c *conversation) sharedProduct(ctx context.Context, text string) (string, bool) {
 	words := strings.Fields(text)
-	if len(words) > 0 && strings.EqualFold(words[0], "ask") {
-		words = words[1:]
-	}
 	if len(words) == 0 || privateCommand(words[0]) {
 		return "", false
 	}
@@ -83,21 +80,25 @@ func (c *conversation) sharedProduct(ctx context.Context, text string) (string, 
 	if len(links) == 0 {
 		return "", false
 	}
+	return c.open(ctx, links), true
+}
+
+// open looks up product links and "asin CODE" entries.
+func (c *conversation) open(ctx context.Context, links []string) string {
 	asking := (c.step == askQuantity || c.step == askChoice) && c.product.unavailable() == "" && links[0] != "asin "+c.product.Item.ASIN
 	if len(links) > 1 || len(c.queue) > 0 || asking {
-		return c.collect(ctx, links), true
+		return c.collect(ctx, links)
 	}
 	link := links[0]
 	if strings.HasPrefix(link, "asin ") {
-		if strings.HasPrefix(strings.ToLower(text), "ask ") {
-			return "", false
-		}
-		return c.lookup(ctx, link)
+		reply, _ := c.lookup(ctx, link)
+		return reply
 	}
 	c.product = productSelection{lang: c.lang}
 	asin := resolveShortLink(ctx, c.client.Transport, link)
 	if asin == "" {
-		return c.lang.text("Sorry, that link didn't work. Please open the product on Amazon and share it with me again."), true
+		return c.lang.text("Sorry, that link didn't work. Please open the product on Amazon and share it with me again.")
 	}
-	return c.lookup(ctx, "asin "+asin)
+	reply, _ := c.lookup(ctx, "asin "+asin)
+	return reply
 }

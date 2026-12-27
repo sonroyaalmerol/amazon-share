@@ -1,7 +1,6 @@
 package main
 
 import (
-	"net/http"
 	"strings"
 	"testing"
 	"time"
@@ -120,27 +119,6 @@ func TestTooManyProducts(t *testing.T) {
 	c.addresses, c.draft.Address = nil, "Pat 1 Main"
 	if got := c.handle(t.Context(), "1 0", "id"); !strings.Contains(got, "B000000001") || len(c.draft.Items) != 10 {
 		t.Fatalf("%q with %d items", got, len(c.draft.Items))
-	}
-}
-
-func TestModelAnswersForSeveralProducts(t *testing.T) {
-	args := `{"action":"each","argument":"2 1","say":"Nice picks!"}`
-	a := newShoppingAgent("primary", "")
-	a.client.Transport = catalogTransport(func(*http.Request) (*http.Response, error) {
-		return toolReply(toolCall("amazon_share", args)), nil
-	})
-	c := conversation{agent: a, token: "member", noticed: true, step: askEach, draft: selection{Address: "Pat 1 Main"}}
-	for _, title := range []string{"Hat", "Sock"} {
-		c.queue = append(c.queue, productSelection{Item: item{ASIN: "B0" + title}, Product: product{ASIN: "B0" + title, Title: title, Ready: true}})
-	}
-	if state := c.state(); !strings.Contains(state, `1. "Hat" 2. "Sock"`) {
-		t.Fatal(state)
-	}
-	if got := c.handle(t.Context(), "a pair of hats and a single sock", "id"); !strings.Contains(got, "• 2 × Hat\n• 1 × Sock") {
-		t.Fatal(got)
-	}
-	if got := c.handle(t.Context(), "a pair of hats and a single sock", "id"); len(c.draft.Items) != 2 || c.draft.Items[0].Quantity != 2 {
-		t.Fatalf("%q changed the cart to %+v", got, c.draft.Items)
 	}
 }
 

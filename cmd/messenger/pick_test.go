@@ -2,7 +2,6 @@ package main
 
 import (
 	"encoding/json"
-	"io"
 	"net/http"
 	"strings"
 	"testing"
@@ -74,28 +73,5 @@ func TestPickAsksWhenSeveralFit(t *testing.T) {
 	}
 	if got = c.pick(t.Context(), 1, []string{"purple"}); !strings.Contains(got, "Wala koy makita") || len(c.draft.Items) != 1 {
 		t.Fatalf("unknown choice gave %q", got)
-	}
-}
-
-func TestAgentPicksFromContext(t *testing.T) {
-	c := shirtChat(t)
-	c.agent = newShoppingAgent("primary", "")
-	reply := toolCall("amazon_share", `{"action":"pick","argument":"1 Black | Small"}`)
-	c.agent.client.Transport = catalogTransport(func(r *http.Request) (*http.Response, error) {
-		data, _ := io.ReadAll(r.Body)
-		if !strings.Contains(string(data), "Navy Blue") || !strings.Contains(string(data), "Current question: quantity") {
-			t.Error("model did not get the question and choices")
-		}
-		return toolReply(reply), nil
-	})
-	c.handle(t.Context(), "yung itim na maliit, isa", "id")
-	if len(c.draft.Items) != 1 || c.draft.Items[0].ASIN != "B000000002" {
-		t.Fatalf("cart %+v", c.draft.Items)
-	}
-
-	reply = ""
-	c.showProduct()
-	if got := c.handle(t.Context(), "hmm kana bitaw", "id"); !strings.Contains(got, "CHOICES") {
-		t.Fatalf("unclear answer gave %q", got)
 	}
 }

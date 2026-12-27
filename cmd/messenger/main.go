@@ -107,6 +107,7 @@ func message(text string) *app.ConsumerApplication {
 type request struct {
 	to              types.JID
 	token, text, id string
+	received        time.Time
 }
 
 func (cfg config) incoming(evt *events.FBMessage, since time.Time) (request, bool) {
@@ -122,7 +123,7 @@ func (cfg config) incoming(evt *events.FBMessage, since time.Time) (request, boo
 	if text == "" || len(text) > 4096 {
 		return request{}, false
 	}
-	return request{i.Chat, token, text, i.ID}, true
+	return request{i.Chat, token, text, i.ID, time.Now()}, true
 }
 
 func listen(ctx context.Context, client *whatsmeow.Client, cfg config, report func(string), tracking *sql.DB) error {
@@ -191,9 +192,24 @@ func listen(ctx context.Context, client *whatsmeow.Client, cfg config, report fu
 			}
 			chat.photos = nil
 		}
-		return send(ctx, sender, text)
+		err := send(ctx, sender, text)
+		if chat := chats[sender]; chat != nil && err == nil {
+			chat.delivered()
+		}
+		return err
 	}
 	agent := newShoppingAgent(os.Getenv("OLLAMA_API_KEY"), os.Getenv("OPENCODE_GO_API_KEY"))
+	// Every member's chat exists from the start, so updates follow its settings.
+	for sender, token := range cfg.Members {
+		chat := &conversation{agent: agent, client: catalogClient, db: tracking, sender: sender, token: token}
+		if err := chat.loadLanguage(ctx); err != nil {
+			return errors.New("cannot load Messenger language")
+		}
+		if err := chat.loadChat(ctx); err != nil {
+			return errors.New("cannot load Messenger chat setting")
+		}
+		chats[sender] = chat
+	}
 	notify := orderNotifications(chats, reply)
 	updates := time.NewTicker(10 * time.Second)
 	defer updates.Stop()
@@ -217,16 +233,7 @@ func listen(ctx context.Context, client *whatsmeow.Client, cfg config, report fu
 					break
 				}
 				chat := chats[req.to.User]
-				if chat == nil {
-					chat = &conversation{agent: agent, client: catalogClient, db: tracking, sender: req.to.User, token: req.token}
-					if err := chat.loadLanguage(ctx); err != nil {
-						return errors.New("cannot load Messenger language")
-					}
-					if err := chat.loadChat(ctx); err != nil {
-						return errors.New("cannot load Messenger chat setting")
-					}
-					chats[req.to.User] = chat
-				}
+				chat.received = req.received
 				withTyping(ctx, client, req.to, func() {
 					answer := chat.handle(ctx, req.text, req.id)
 					if answer == "" {

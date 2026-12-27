@@ -49,6 +49,8 @@ Run the matching [Amazon Share API](../../README.md#configure-members) on `127.0
 
 **Review existing mappings before upgrading.** A sender previously enabled for product lookup can now place orders when the API has `live` enabled. Start with `live` false and complete the [owner checks](../../README.md#connect-amazonca) before enabling purchases. Quotes change the real shared Amazon cart even in preview mode. Avoid shopping on the shared account during checkout.
 
+With [shopping chat](#shopping-chat) on, members just talk and the steps below happen in their own words. The rest of this section describes the fixed commands that work without the model.
+
 Share a product from the Amazon app or send its link. The bot asks one question at a time, accepts plain answers and does not ask for the same detail twice. After small talk it repeats an open question at most once. A full cart recap appears for `CART`, after removing items or changing quantities, or when picking up an idle cart. It sends a photo of the selected item, a numbered photo grid for `CHOICES` and the photos again with the order review. Photos come directly from Amazon's image servers. If one cannot be loaded the text still arrives.
 
 1. It shows the product and asks how many. Reply with a number, name a listed choice as in `1 black` or `isa ka black lang`, or send `CHOICES` to see every color, size or style. Details left out stay as selected. If several choices fit, the bot asks which one and keeps the quantity already given. Amazon.ca, Amazon.com, `a.co` and `amzn.to` links use the Canadian offer.
@@ -76,21 +78,31 @@ Send `language Tagalog`, `language Cebuano` or `language English` to fix the rep
 
 ## Shopping chat
 
-Set `OLLAMA_API_KEY` or `OPENCODE_GO_API_KEY` in the Messenger process environment to let members write in their own words. Both providers use `deepseek-v4.1-flash`. The bot tries Ollama Cloud first and uses OpenCode Go on provider errors. After an Ollama rate limit it uses OpenCode Go for five minutes before retrying Ollama. Direct commands work without either key.
+Set `OLLAMA_API_KEY` or `OPENCODE_GO_API_KEY` in the Messenger process environment and members need no commands at all. Every message goes to the model, which works with the shopping tools until it can answer. Members can shop, follow up on anything shown earlier and ask things like "how much was all these?" or "where did the hat go?". Both providers use `deepseek-v4.1-flash`. The bot tries Ollama Cloud first and uses OpenCode Go on provider errors. After an Ollama rate limit it uses OpenCode Go for five minutes before retrying Ollama.
 
-**Chat is on by default when a key is set.** Links, direct commands and plain answers such as `1 black` are handled locally. Messages the bot cannot read locally go to the configured provider. The first such reply and `HELP` tell the member that AI reads these messages. `CHAT OFF` stops this and deletes that member's memory. `CHAT ON` turns it back on. The setting survives restarts. With chat off, `ask what's in my cart?` still sends that one question.
+**Chat is on by default when a key is set.** The first reply tells the member that AI reads the messages. Asking to turn the AI off, or `CHAT OFF`, stops this and deletes that member's memory. `CHAT ON` turns it back on. The setting survives restarts. With chat off, `ask what's in my cart?` still sends that one question. The fixed commands and answers [above](#shop-in-a-private-chat) apply only with chat off, without a key, or when no provider answers.
 
-Each request contains the message, cart line count, whether a product, address or quote is present, the question last asked, the reply language, the selected product's colors, sizes and styles, and earlier free-form requests from the same context with the actions chosen and the model's own remarks. It does not attach direct commands, other bot replies, addresses, cards or account identifiers. An address typed inside a free-form message is part of that message. OpenCode Go also receives a random session ID.
+### Buying
+
+**A plain "yes" or "sige, bilhin mo na" can spend money.** No code is needed in chat. The app, not the model, enforces these conditions.
+
+- The review with that exact quote was delivered, and the member's message was received after it.
+- A separate model request that sees only Rem's last message and the member's reply reads it as a clear yes. An error counts as no.
+- The quote is current and live purchasing is on.
+
+The app writes the review and the purchase result itself. It cuts off reviews the model imitates, and adds a reminder when the model talks as if a waiting order was bought. That word list cannot catch every wrong claim.
+
+### What the providers receive
+
+Requests contain the member's messages, Rem's replies, the cart, product details and, when needed, the member's order history with items, prices, totals, dates and tracking. OpenCode Go also receives a random session ID. Saved addresses and the card's last four digits are replaced with placeholders such as `[address 1]`, which the app fills in before sending the reply. An address or personalization text a member types is part of that message and is sent. Account identifiers, tokens and Amazon order numbers are never attached.
+
+The model can use only the tools in [tools.go](tools.go), up to ten rounds per message. It can open only products whose link or code came from the member, an order, a note or another tool. It cannot search Amazon by keyword, run shell commands, browse arbitrary URLs or switch members.
 
 ### Context and memory
 
-Instructions and tools stay fixed and requests are added at the end, so providers can reuse their prompt cache. Product options are sent again only when they change. Logs show prompt and cached token counts without message content. A count of zero can mean that the provider does not report caching.
+The conversation includes tool results and automatic order updates. It clears after 12 hours without a message or a restart, and drops its oldest part at about 96 KB. Requests only grow at the end, so providers can reuse their prompt cache. Logs show prompt and cached token counts without message content. A count of zero can mean that the provider does not report caching.
 
-The context clears completely when the product or order changes, after 30 minutes without a free-form message, at 12 entries or at about 24 KB. Changing the color or size of the same product keeps it.
-
-The bot saves short notes in `tracking.db` about free-form messages it acted on, products viewed, items put in the cart, and quotes and purchases requested. It leaves out saved addresses, cards, purchase codes and personalization text. Each member keeps the latest 200 notes for up to 90 days. The model can search that member's notes once per message, for example for "the shirt yesterday", and up to ten matching notes then go to the provider. Rotating a member's token starts a new memory. Notes under the old token stay in the database.
-
-The model may select one validated `amazon_share` action per request, plus one memory search. It can also pick a color, size or style from everyday wording. When a request is unclear the bot repeats its current question. The model also writes one short remark in Rem's voice, shown above the reply. Greetings and small talk can get only that remark and the open question. The bot renders products, prices, addresses, order details and questions locally. It drops a remark that is over 200 characters, contains digits or links, or uses common words for a finished purchase or delivery. That word list is a safeguard and cannot catch every wrong claim. Model text outside the remark is ignored. The model can look up items whose link or code the member sent, select options, adjust the local cart and retrieve shopping information for the sender. It can suggest a delivery command. Address entry, customization consent, checkout, delivery changes, cancellation and purchase confirmation require direct commands. No tool can run shell commands, browse arbitrary URLs or switch members.
+The bot saves short notes in `tracking.db` about messages, products viewed, items put in the cart, and quotes and purchases requested. It skips messages that set an address or personalization text. Each member keeps the latest 200 notes for up to 90 days, and the model can search them, for example for "the shirt last week". Rotating a member's token starts a new memory. Notes under the old token stay in the database.
 
 ## Verification
 

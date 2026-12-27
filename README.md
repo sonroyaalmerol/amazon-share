@@ -6,7 +6,7 @@ Amazon Share lets a household use one Amazon.ca account through a private HTTP A
 
 Start with [Docker Compose](#run-with-docker-compose) or [build from source](#start-locally). Then [configure members](#configure-members) and [check the account](#connect-amazonca). See the [bot API](#bot-contract) for integration or [recovery](#recovery) for uncertain purchases.
 
-The optional [Messenger client](cmd/messenger/README.md#shop-in-a-private-chat) supports product selection, carts, quotes, delivery, purchase confirmation and tracking in encrypted direct messages. **When live purchasing is on, each sender with a configured token can spend on the assigned card.** Review the allowlist before upgrading. [Shopping chat](cmd/messenger/README.md#shopping-chat) uses a single restricted tool through Ollama Cloud or OpenCode Go.
+The optional [Messenger client](cmd/messenger/README.md#shop-in-a-private-chat) supports product selection, carts, quotes, delivery, purchase confirmation and tracking in encrypted direct messages. **When live purchasing is on, each sender with a configured token can spend on the assigned card.** Review the allowlist before upgrading. [Shopping chat](cmd/messenger/README.md#shopping-chat) lets members do everything in their own words, including confirming a purchase, through Ollama Cloud or OpenCode Go.
 
 ## Run with Docker Compose
 

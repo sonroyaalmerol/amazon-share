@@ -1,93 +1,84 @@
 package main
 
 import (
-	"cmp"
 	"encoding/json"
-	"fmt"
-	"maps"
 	"slices"
+	"strings"
 	"time"
 )
 
 const (
-	maxTurns = 12
-	maxBytes = 24 << 10
-	maxIdle  = 30 * time.Minute
+	maxBytes = 96 << 10
+	maxIdle  = 12 * time.Hour
 )
 
-// history is the model's working context for one task. It only grows at the end
-// so the prompt cache stays valid. It is cleared completely when the task
-// changes, after a break or when full. Older details come back through recall.
+type entry struct {
+	role string
+	raw  json.RawMessage
+}
+
+// history is the conversation the model sees, including what Rem said and every
+// tool result, so members can refer back to anything. It grows only at the end
+// to keep the prompt cache valid.
 type history struct {
-	turns   []string
-	known   string
-	options string
-	action  string
-	task    string
+	entries []entry
+	said    string
 	last    time.Time
 }
 
-// begin clears the context when the new request belongs to a different task.
-func (h *history) begin(task string, size int, now time.Time) {
-	for _, turn := range h.turns {
-		size += len(turn)
-	}
-	if h.task != task || now.Sub(h.last) > maxIdle || len(h.turns) >= maxTurns || size > maxBytes {
-		*h = history{task: task}
+// begin forgets the conversation after a long break and drops the oldest half
+// when it is full. A kept conversation always starts at a member's message, so
+// no tool result loses its call.
+func (h *history) begin(now time.Time) {
+	if now.Sub(h.last) > maxIdle {
+		*h = history{}
 	}
 	h.last = now
-}
-
-// next returns the turns to send, ending with the new request.
-func (h *history) next(input, state, options string) []string {
-	turn := state + "\nMessage: " + input
-	if h.action != "" {
-		turn = "Your previous action: " + h.action + "\n" + turn
+	size := h.size()
+	if size <= maxBytes {
+		return
 	}
-	if len(h.turns) == 0 {
-		turn = "New context.\n" + turn
-	}
-	if options != h.options {
-		turn = "Product options: " + options + "\n" + turn
-	}
-	return h.append(turn)
-}
-
-func (h *history) recalled(input, notes string) []string {
-	return h.append("Your previous action: " + h.action + "\nMemory, newest first:\n" + notes + "\nNow act on this message without another recall: " + input)
-}
-
-func (h *history) append(turn string) []string {
-	return append(h.turns[:len(h.turns):len(h.turns)], turn)
-}
-
-// record keeps a request the model answered.
-func (h *history) record(turns []string, options string, intent shoppingIntent) {
-	h.turns, h.options = turns, options
-	h.action = "none"
-	if intent.Action != "" && len(intent.Argument) <= 512 {
-		h.action = fmt.Sprintf("%.32s %q", intent.Action, intent.Argument)
-		if intent.Say != "" {
-			h.action += fmt.Sprintf(". You said: %q", intent.Say)
+	for i, e := range h.entries {
+		if e.role == "user" && size <= maxBytes/2 {
+			h.entries = slices.Clone(h.entries[i:])
+			return
 		}
+		size -= len(e.raw)
 	}
+	h.entries = nil
 }
 
-// task identifies the product and order being discussed. Variants of one
-// product share a task.
-func (c *conversation) task() string {
-	family := c.product.Item.ASIN
-	if ids := slices.Sorted(maps.Keys(c.product.Product.Variants)); len(ids) > 0 {
-		family = ids[0]
+func (h *history) size() int {
+	size := 0
+	for _, e := range h.entries {
+		size += len(e.raw)
 	}
-	return family + " " + c.active
+	return size
 }
 
-func (c *conversation) state() string {
-	selected, err := json.Marshal(c.product.Item.Variant)
-	if err != nil {
-		selected = nil
+func (h *history) add(role string, raw json.RawMessage) {
+	h.entries = append(h.entries, entry{role, raw})
+}
+
+// say records what the member got to read, with the answer it came from.
+func (h *history) say(text string, answer modelReply) {
+	h.said, h.last = text, time.Now()
+	h.add("assistant", modelReply{ReasoningContent: answer.ReasoningContent, Reasoning: answer.Reasoning}.message(text))
+}
+
+func (h *history) messages() []json.RawMessage {
+	messages := []json.RawMessage{chatMessage("system", instructions)}
+	for _, e := range h.entries {
+		messages = append(messages, e.raw)
 	}
-	return fmt.Sprintf("State: Product selected: %t. Selected options: %s. Cart lines: %d. Address set: %t. Reviewing quote: %t. Current question: %s. Reply language: %s.%s",
-		c.product.Item.ASIN != "", selected, len(c.draft.Items), c.draft.Address != "", c.reviewed != nil, cmp.Or(string(c.step), "none"), c.lang.name(), c.waitingProducts())
+	return messages
+}
+
+// mentions reports whether a code or link came from the member or a tool. The
+// model's own words do not count, so it cannot make up products.
+func (h *history) mentions(text string) bool {
+	text = strings.ToUpper(text)
+	return slices.ContainsFunc(h.entries, func(e entry) bool {
+		return e.role != "assistant" && strings.Contains(strings.ToUpper(string(e.raw)), text)
+	})
 }

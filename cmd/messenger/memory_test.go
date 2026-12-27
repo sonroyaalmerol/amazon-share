@@ -1,8 +1,6 @@
 package main
 
 import (
-	"io"
-	"net/http"
 	"strings"
 	"testing"
 )
@@ -10,33 +8,23 @@ import (
 func TestRecallAfterReset(t *testing.T) {
 	c := shirtChat(t)
 	c.db, c.sender = trackingDB(t, ":memory:"), "123"
-	c.agent = newShoppingAgent("primary", "")
-	calls := []string{}
-	c.agent.client.Transport = catalogTransport(func(r *http.Request) (*http.Response, error) {
-		data, _ := io.ReadAll(r.Body)
-		calls = append(calls, string(data))
-		switch len(calls) {
-		case 1:
-			return toolReply(toolCall("amazon_share", `{"action":"recall","argument":"shirt black"}`)), nil
-		case 2:
-			return toolReply(toolCall("amazon_share", `{"action":"asin","argument":"B000000001"}`)), nil
-		}
-		return toolReply(toolCall("amazon_share", `{"action":"recall","argument":""}`)), nil
-	})
-	c.handle(t.Context(), "1 black", "id")
-	c.handle(t.Context(), "address 12 Secret Street", "id")
-	c.product = productSelection{lang: c.lang}
-	c.step = ""
-
-	got := c.handle(t.Context(), "katong itom nga shirt ganina", "id")
-	if len(calls) != 2 || !strings.Contains(calls[1], "Put 1 in the cart: Shirt (Black, Large), ASIN B000000001") || strings.Contains(calls[1], "Secret") {
-		t.Fatalf("recall sent %q", calls)
+	a, m := newModel(t)
+	c.agent = a
+	m.replies = []string{
+		uses("choose_option", `{"choices":["Black"],"quantity":1}`), says("Got it."),
+		uses("set_address", `{"address":"12 Secret Street"}`), says("Okay."),
 	}
-	if c.product.Item.ASIN != "B000000001" || !strings.Contains(got, "CHAT OFF") {
-		t.Fatalf("recalled product not shown: %q", got)
+	if got := c.handle(t.Context(), "the black one please", "id"); !strings.HasSuffix(got, "i-off ang AI.") {
+		t.Fatalf("no AI notice: %q", got)
 	}
-	if got = c.handle(t.Context(), "unsa to siya bitaw", "id"); len(calls) != 4 || strings.Contains(got, "CHAT OFF") {
-		t.Fatalf("%d calls returned %q", len(calls), got)
+	c.handle(t.Context(), "send it to 12 Secret Street", "id")
+	c.product, c.history = productSelection{lang: c.lang}, history{}
+	m.replies = []string{uses("search_notes", `{"search":"shirt black"}`), uses("look_up_products", `{"products":["B000000001"]}`), says("Kini?")}
+	if got := c.handle(t.Context(), "katong itom nga shirt ganina", "id"); got != "Kini?" || c.product.Item.ASIN != "B000000001" {
+		t.Fatalf("recalled product not opened: %q", got)
+	}
+	if sent := m.last(); !strings.Contains(sent, "Put 1 in the cart: Shirt (Black, Large), ASIN B000000001") || strings.Contains(sent, "send it to 12 Secret") {
+		t.Fatalf("notes gave %q", sent)
 	}
 
 	other := conversation{db: c.db, sender: "456", token: "other", agent: c.agent}
@@ -58,19 +46,5 @@ func TestRecallAfterReset(t *testing.T) {
 	restarted := conversation{db: c.db, sender: "123", token: "member"}
 	if err := restarted.loadChat(t.Context()); err != nil || !restarted.chatOff {
 		t.Fatal("chat setting lost across restart")
-	}
-}
-
-func TestModelCannotInventProducts(t *testing.T) {
-	c := shirtChat(t)
-	c.agent = newShoppingAgent("primary", "")
-	c.agent.client.Transport = catalogTransport(func(*http.Request) (*http.Response, error) {
-		return toolReply(toolCall("amazon_share", `{"action":"asin","argument":"B099999999"}`)), nil
-	})
-	for range 2 {
-		c.handle(t.Context(), "show me something nice", "id")
-		if c.product.Item.ASIN != "B000000005" {
-			t.Fatal("followed a code no member sent")
-		}
 	}
 }

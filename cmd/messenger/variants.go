@@ -27,11 +27,6 @@ var variants = map[string]alternatives{
 		[]string{"Ay, hindi ko nakuha iyon 😅 Amazon link lang, o reply ka ng HELP.", "Teka, naguluhan ako. Send mo yung Amazon link, o reply ka ng HELP."},
 		[]string{"Ay, wala nako nakuha 😅 Amazon link lang, o reply lang og HELP.", "Kadiyot, nalibog ko. I-send ang Amazon link, o reply lang og HELP."},
 	},
-	shoppingOnly: {
-		[]string{"Ha, that's beyond this little dog. Amazon shopping is my thing! Send me a link, or reply HELP.", "I wish I could help with that, but I only do Amazon 😅 Send me a link, or reply HELP."},
-		[]string{"Naku, hindi ko na sakop iyan 😅 Amazon lang ang alam ko. Send ka ng link, o reply ka ng HELP."},
-		[]string{"Naku, dili na na nako sakop 😅 Amazon ra akong nahibaw-an. Send lang og link, o reply lang og HELP."},
-	},
 	unavailable: {
 		[]string{"Ugh, something's not working on my end. Try me again in a few minutes?", "Sorry, I hit a snag. Give me a few minutes and try again."},
 		[]string{"Ay, may aberya sa akin. Balikan mo ako maya-maya ha.", "Sorry, ayaw gumana ngayon. Subukan mo ulit mamaya-maya."},
@@ -246,6 +241,7 @@ var variants = map[string]alternatives{
 
 func (l language) wordings(s string) []string {
 	base, other := s, variants[s].en
+	l = l.base()
 	switch p, ok := translations[s]; {
 	case ok && l == tagalog:
 		base, other = p.tl, variants[s].tl
@@ -278,6 +274,9 @@ func freshChoice() func(key string, n int) int {
 }
 
 func (l language) text(s string) string {
+	if l != l.base() {
+		return withoutCommands(l.base().wordings(s)[0])
+	}
 	options := l.wordings(s)
 	if len(options) == 1 {
 		return options[0]
@@ -286,4 +285,6 @@ func (l language) text(s string) string {
 }
 
 // says reports whether a reply is any wording of a phrase.
-func (l language) says(reply, s string) bool { return slices.Contains(l.wordings(s), reply) }
+func (l language) says(reply, s string) bool {
+	return slices.Contains(l.wordings(s), reply) || reply == l.plain().text(s)
+}

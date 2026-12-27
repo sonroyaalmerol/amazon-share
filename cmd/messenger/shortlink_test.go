@@ -8,7 +8,7 @@ import (
 )
 
 func TestSharedAmazonProduct(t *testing.T) {
-	for _, input := range []string{"https://a.co/d/Ab12Xy?tag=tracking", "a.co/d/Ab12Xy", "ask can you look up https://a.co/d/Ab12Xy?", "Check out this product!\nhttps://a.co/d/Ab12Xy"} {
+	for _, input := range []string{"https://a.co/d/Ab12Xy?tag=tracking", "a.co/d/Ab12Xy", "can you look up https://a.co/d/Ab12Xy?", "Check out this product!\nhttps://a.co/d/Ab12Xy"} {
 		calls := 0
 		client := newCatalogClient(catalogTransport(func(req *http.Request) (*http.Response, error) {
 			calls++
@@ -32,8 +32,7 @@ func TestSharedAmazonProduct(t *testing.T) {
 				return nil, nil
 			}
 		}))
-		chat := conversation{client: client, token: "member", agent: newShoppingAgent("unused", "")}
-		chat.agent.client.Transport = catalogTransport(func(*http.Request) (*http.Response, error) { t.Fatal("link sent to model"); return nil, nil })
+		chat := conversation{client: client, token: "member", chatOff: true}
 		if got := chat.handle(t.Context(), input, "id"); !strings.Contains(got, "Canadian offer") || calls != 2 {
 			t.Fatalf("%s gave %q after %d requests", input, got, calls)
 		}
@@ -81,7 +80,7 @@ func TestShortLinkIsolation(t *testing.T) {
 	c := conversation{client: client}
 	c.handle(t.Context(), "https://a.co/d/test", "id")
 	c.token = "member"
-	for _, text := range []string{"ask set 1 a.co/d/test", "address\nhttps://a.co/d/test", "https://a.co.bad/d/test", "https://a.co@other/d/test", "https://a.co:8080/d/test", "http://a.co/d/test", "https://a.co/d/test/../cart"} {
+	for _, text := range []string{"address\nhttps://a.co/d/test", "https://a.co.bad/d/test", "https://a.co@other/d/test", "https://a.co:8080/d/test", "http://a.co/d/test", "https://a.co/d/test/../cart"} {
 		if _, ok := c.sharedProduct(t.Context(), text); ok {
 			t.Errorf("accepted %q", text)
 		}

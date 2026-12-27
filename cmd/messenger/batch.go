@@ -134,6 +134,9 @@ func (c *conversation) each() string {
 		}
 		c.photos = append(c.photos, photo{s.Product.photo(), i + 1})
 	}
+	if c.lang != c.lang.base() {
+		return b.String() + "\n\n" + c.lang.text("How many of each do you want?")
+	}
 	b.WriteString("\n\n" + c.lang.format("How many of each? Reply 1 for one of each, or send a number for each item, like %s. Use 0 to skip one.", exampleCounts(n)))
 	if styles > 0 {
 		b.WriteString("\n" + c.lang.format("Want another color, size or style? Reply CHOICES %d.", styles))
@@ -275,17 +278,4 @@ func (c *conversation) addEach(ctx context.Context, counts []int, messageID stri
 	}
 	c.queue = slices.Delete(c.queue, 0, n)
 	return c.proceed(ctx, ack, "\n\n", messageID)
-}
-
-// waitingProducts describes the queue to the shopping model.
-func (c *conversation) waitingProducts() string {
-	if c.step != askEach {
-		return ""
-	}
-	var b strings.Builder
-	b.WriteString(" Listed products waiting for quantities:")
-	for i, s := range c.queue[:c.ready()] {
-		fmt.Fprintf(&b, " %d. %q", i+1, shortTitle(s.Product.Title, 90))
-	}
-	return b.String()
 }

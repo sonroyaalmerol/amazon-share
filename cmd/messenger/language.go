@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"regexp"
 	"strings"
 	"unicode"
 )
@@ -28,7 +29,30 @@ var translations = func() map[string]phrase {
 	return result
 }()
 
-func (l language) format(s string, args ...any) string { return fmt.Sprintf(l.text(s), args...) }
+// plainSuffix marks a language whose replies never mention commands.
+const plainSuffix = "~"
+
+func (l language) plain() language { return l.base() + plainSuffix }
+func (l language) base() language  { return language(strings.TrimSuffix(string(l), plainSuffix)) }
+
+var (
+	formatVerb = regexp.MustCompile(`%[dsv]`)
+	// commandSentence matches a sentence that tells the member what to type.
+	commandSentence = regexp.MustCompile(`(?:[^.!?\n]|\.\S)*\b(?:HELP|CART|ORDERS|STATUS|CANCEL|EDIT|YES|NO|MORE|CHOICES|PRODUCT|ADDRESS|REMOVE|QTY|SET|OPTIONS|BUY|TERMS|CHAT (?:ON|OFF))\b[^.!?\n]*[.!?]*[ ]*`)
+)
+
+func withoutCommands(s string) string {
+	if !commandSentence.MatchString(s) {
+		return s
+	}
+	return strings.TrimSpace(commandSentence.ReplaceAllString(s, ""))
+}
+
+func (l language) format(s string, args ...any) string {
+	s = l.text(s)
+	// A sentence dropped from the end takes its values with it.
+	return fmt.Sprintf(s, args[:min(len(args), len(formatVerb.FindAllString(s, -1)))]...)
+}
 
 func (l language) status(s string) string {
 	if friendly, ok := statusNames[s]; ok {
@@ -39,9 +63,6 @@ func (l language) status(s string) string {
 
 func detectLanguage(text string, current language) language {
 	words := strings.Fields(strings.ToLower(text))
-	if len(words) > 0 && words[0] == "ask" {
-		words = words[1:]
-	}
 	if len(words) == 0 || privateCommand(words[0]) || words[0] == "asin" || (words[0] == "status" || words[0] == "track") && len(words) < 3 {
 		return ""
 	}
@@ -112,15 +133,35 @@ func (c *conversation) chooseLanguage(ctx context.Context, text string) string {
 			c.lang = l
 		}
 	}
+	if !c.saveLanguage(ctx, previous, locked) {
+		return "I couldn't save the language. Please try again."
+	}
+	return reply
+}
+
+// followLanguage switches to the language of a message, if it is clear.
+func (c *conversation) followLanguage(ctx context.Context, text string) {
+	previous := c.lang
+	if c.fixed {
+		return
+	}
+	if l := detectLanguage(text, c.lang); l != "" {
+		c.lang = l
+	}
+	c.saveLanguage(ctx, previous, false)
+}
+
+// saveLanguage keeps a changed language across restarts, or restores it.
+func (c *conversation) saveLanguage(ctx context.Context, previous language, locked bool) bool {
 	c.product.lang = c.lang
 	if c.db != nil && (previous != c.lang || locked != c.fixed) {
 		_, err := c.db.ExecContext(ctx, "INSERT OR REPLACE INTO languages VALUES (?, ?, ?)", trackingMember(c.sender, c.token), c.lang, c.fixed)
 		if err != nil {
 			c.lang, c.fixed, c.product.lang = previous, locked, previous
-			return "I couldn't save the language. Please try again."
+			return false
 		}
 	}
-	return reply
+	return true
 }
 
 func (c *conversation) loadLanguage(ctx context.Context) error {
@@ -156,7 +197,7 @@ func (c *conversation) greet(ctx context.Context, text string) string {
 }
 
 func (l language) name() string {
-	switch l {
+	switch l.base() {
 	case tagalog:
 		return "Tagalog"
 	case cebuano:

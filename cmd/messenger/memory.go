@@ -16,7 +16,8 @@ const (
 	memoryRows  = 200
 	memoryDays  = 90
 	recallNotes = 10
-	aiNotice    = "AI reads messages like this one, so please leave out private details. To turn that off, reply CHAT OFF."
+	aiNotice    = "By the way, AI reads your messages to me, so please leave out private details like passwords. If you don't want that, tell me to turn the AI off."
+	chatIsOff   = "Okay, chat is off and I've forgotten our earlier chats. You can still send me Amazon links. To turn it back on, reply CHAT ON."
 )
 
 // remember saves a note the model can look up after its context is cleared.
