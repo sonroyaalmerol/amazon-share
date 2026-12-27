@@ -1054,6 +1054,8 @@ func TestPlaceAppliesConfirmedDeliveryOption(t *testing.T) {
 			_ = r.ParseForm()
 			picked.Store(r.PostForm.Get("ship-a-pick"))
 			io.WriteString(w, `<div id="order-number">Order # 123-1234567-7654321</div>`)
+		case "/gp/your-account/order-history":
+			io.WriteString(w, `<span>0 orders placed in the past 3 months</span>`)
 		}
 	}))
 	defer server.Close()

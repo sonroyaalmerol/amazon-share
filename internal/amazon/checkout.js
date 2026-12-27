@@ -33,6 +33,9 @@
         currency: '.payment-currency',
         submit: '#submitOrderButtonId input[name="placeYourOrder1"]',
         confirmation: '#order-number, [data-testid="order-number"]',
+        placed: '#widget-purchaseConfirmationStatus .a-alert-inline-success',
+        orderEntry: '.order-card',
+        orderEntryID: '.yohtmlc-order-id',
         orderID: '[data-component="orderId"]',
         orderAddress: '[data-component="shippingAddress"] ul.a-unordered-list',
         orderCard: '[data-component="viewPaymentPlanSummaryWidget"] .a-section',
@@ -1064,7 +1067,21 @@
     }
     if (step === 'confirmation') {
         const id = one(step)
-        return id ? orderNumber(id) : ''
+        if (id) return orderNumber(id)
+        // This page holds a purchase reference that looks like an order number but is not one.
+        return location.pathname.startsWith('/gp/buy/thankyou/') && all('placed').length === 1 ? 'placed' : ''
+    }
+    if (step === 'orderList') {
+        const entries = all('orderEntry')
+        if (!entries.length) {
+            return document.readyState === 'complete' && /\b0 orders placed\b/.test(document.body.innerText) ? '[]' : ''
+        }
+        return JSON.stringify(entries.map(entry => {
+            const ids = text(one('orderEntryID', entry)).match(/\b\d{3}-\d{7}-\d{7}\b/g) ?? []
+            check(ids.length === 1)
+            const links = [...entry.querySelectorAll('a[href]')].map(link => new URL(link.href))
+            return {id: ids[0], asins: [...new Set(links.map(link => /\/(?:dp|gp\/product)\/([A-Z0-9]{10})(?:\/|$)/.exec(link.pathname)?.[1]).filter(Boolean))]}
+        }))
     }
     const shipmentState = status => {
         const label = text(status)

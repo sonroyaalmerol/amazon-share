@@ -98,6 +98,10 @@ type cartSite struct {
 	bought          []string
 	badAddress      bool
 	badConfirmation bool
+	hideNumber      bool
+	brokenHistory   bool
+	history         []listedOrder
+	placed          []listedOrder
 	customize       bool
 	blockSubmit     time.Duration
 	submitClicks    atomic.Int32
@@ -203,11 +207,37 @@ func (c *cartSite) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if c.onSubmit != nil {
 			c.onSubmit(c.cart)
 		}
+		if c.hideNumber {
+			c.mu.Lock()
+			c.history = append(c.placed, c.history...)
+			c.mu.Unlock()
+			http.Redirect(w, r, "/gp/buy/thankyou/handlers/display.html?purchaseId=703-8640409-5012201", http.StatusSeeOther)
+			return
+		}
 		if c.badConfirmation {
 			io.WriteString(w, `<div id="order-number">Order # 123</div>`)
 			return
 		}
 		io.WriteString(w, `<div id="order-number">Order # 123-1234567-7654321</div>`)
+	case "/gp/buy/thankyou/handlers/display.html":
+		io.WriteString(w, `<div id="widget-purchaseConfirmationStatus"><h4><div class="a-box a-alert-inline a-alert-inline-success"><h4 class="a-alert-heading">Order placed, thanks!</h4></div></h4></div>
+			<a href="/order?purchaseId=703-8640409-5012201">Review recent orders</a>`)
+	case "/gp/your-account/order-history":
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		if c.brokenHistory {
+			return
+		}
+		if len(c.history) == 0 {
+			io.WriteString(w, `<span>0 orders placed in the past 3 months</span>`)
+		}
+		for _, o := range c.history {
+			fmt.Fprintf(w, `<div class="order-card js-order-card"><div class="yohtmlc-order-id"><span>Order #</span> <span>%s</span></div><a href="/your-orders/order-details?orderID=%[1]s">Details</a>`, o.ID)
+			for _, asin := range o.ASINs {
+				fmt.Fprintf(w, `<a href="/dp/%s?ref_=x">Item</a>`, asin)
+			}
+			io.WriteString(w, `</div>`)
+		}
 	default:
 		http.NotFound(w, r)
 	}

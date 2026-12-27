@@ -59,6 +59,7 @@ type limits struct {
 	shutdownWait time.Duration
 	tabOpenWait  time.Duration
 	step         time.Duration
+	history      time.Duration
 	restore      time.Duration
 	moveBack     time.Duration
 	clear        time.Duration
@@ -457,6 +458,7 @@ type session struct {
 	order       string
 	choices     []Choice
 	findAddress bool
+	earlier     map[string]bool // Amazon order numbers from before the purchase.
 }
 
 func (s *session) close() {
@@ -961,6 +963,9 @@ func (b *Browser) checkout(ctx context.Context, pair Pair, lines []Line, choices
 	}
 	s := session{page: p, browser: b, pair: pair, lines: lines, choices: choices, findAddress: confirmed == nil}
 	defer s.close()
+	if confirmed != nil {
+		s.rememberOrders(ctx)
+	}
 	return runCheckout(ctx, &s, lines, choices, confirmed)
 }
 
@@ -1257,7 +1262,13 @@ func (s *session) submit(approved approvedReview) (string, error) {
 		return "", err
 	}
 	id, err := s.step("confirmation")
-	if err != nil || !orderID.MatchString(id) {
+	if err != nil {
+		return "", errors.New("cannot confirm purchase")
+	}
+	if id == "placed" {
+		return s.findPlaced(s.page.GetContext())
+	}
+	if !orderID.MatchString(id) {
 		return "", errors.New("cannot confirm purchase")
 	}
 	return id, nil
