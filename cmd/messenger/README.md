@@ -94,7 +94,20 @@ The app writes the review and the purchase result itself. It cuts off reviews th
 
 ### What the providers receive
 
-Requests contain the member's messages, Rem's replies, the cart, product details and, when needed, the member's order history with items, prices, totals, dates and tracking. OpenCode Go also receives a random session ID. Saved addresses and the card's last four digits are replaced with placeholders such as `[address 1]`, which the app fills in before sending the reply. An address or personalization text a member types is part of that message and is sent. Account identifiers, tokens and Amazon order numbers are never attached.
+Requests contain the member's messages, Rem's replies, the cart, product details and, when needed, the member's order history with items, prices, totals, dates and tracking. OpenCode Go also receives a random session ID. Account identifiers, tokens and Amazon order numbers are never attached.
+
+Private details are replaced with placeholders before anything is sent, and swapped back in replies and tool calls. The real values stay in the bot's memory and are lost on a restart, along with the conversation.
+
+| Placeholder | Hides |
+| --- | --- |
+| `[address 1]` | Saved addresses used in earlier orders |
+| `[private 1]` | Parts of those addresses such as a first name or street, email addresses, phone and card numbers, typed street addresses and postal codes, names after words such as `send it to` or `kay`, whole answers to the address question, and text for personalized items |
+| `[link 1]` | Every link except full Amazon product links, which become the product code |
+| `[card]` | Last four digits of the assigned card |
+
+If the saved addresses cannot be read, nothing is sent and the fixed commands apply. The model learns which placeholder belongs to which saved address, but not what either says.
+
+**Masking cannot recognize everything.** A name that is in no saved address and appears in an ordinary sentence, such as "Benny would love this", is sent as written. So are products, prices, dates and everything else a member says about themselves.
 
 The model can use only the tools in [tools.go](tools.go), up to ten rounds per message. It can open only products whose link or code came from the member, an order, a note or another tool. It cannot search Amazon by keyword, run shell commands, browse arbitrary URLs or switch members.
 

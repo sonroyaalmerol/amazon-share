@@ -7,8 +7,6 @@ import (
 	"fmt"
 	"os"
 	"regexp"
-	"slices"
-	"strconv"
 	"strings"
 	"time"
 )
@@ -23,6 +21,7 @@ const (
 // itself, and final replaces the model's words.
 type turn struct {
 	text, messageID     string
+	masked              string
 	list, review, final string
 	private, forgotten  bool
 	pressed             bool
@@ -56,17 +55,17 @@ func (c *conversation) converse(ctx context.Context, text, messageID string) (re
 }
 
 func (c *conversation) work(ctx context.Context, text, messageID string) (string, bool) {
-	words := strings.Fields(text)
-	for i, word := range words {
-		if asin := productASIN(strings.Trim(word, `"'()[]<>,.!`)); asin != "" {
-			words[i] = "Amazon item " + asin // Drops tracking data from the link.
-		}
+	if !c.loadPlaces(ctx) {
+		return "", false // Without the saved addresses nothing could be hidden.
 	}
-	text = strings.Join(words, " ")
-	t := &turn{text: text, messageID: messageID}
+	masked := c.outgoing(text)
+	if place := c.vault.only(masked); place != "" {
+		c.named = place
+	}
+	t := &turn{text: text, masked: masked, messageID: messageID}
 	c.history.begin(time.Now())
 	before := len(c.history.entries)
-	c.history.add("user", chatMessage("user", c.redact(c.state())+"\n\nMember's message: "+text))
+	c.history.add("user", chatMessage("user", c.vault.redact(c.state())+"\n\nMember's message: "+masked+c.vault.fits(masked)))
 	start := time.Now()
 	var said modelReply
 	for step := range maxSteps {
@@ -100,7 +99,7 @@ func (c *conversation) work(ctx context.Context, text, messageID string) (string
 		}
 		c.history.add("assistant", answer.message(answer.Content))
 		for _, call := range answer.Calls {
-			result := c.redact(c.use(ctx, t, call))
+			result := c.vault.redact(c.use(ctx, t, call))
 			if len(result) > maxResult {
 				result = strings.ToValidUTF8(result[:maxResult], "") + "\n(cut off)"
 			}
@@ -124,14 +123,14 @@ func (c *conversation) finish(ctx context.Context, t *turn, said modelReply) str
 	if c.reviewed == nil {
 		t.review = "" // Changed again after it was read.
 	}
-	shown := joinParts(c.redact(t.list), c.redact(t.review))
+	shown := joinParts(c.vault.redact(t.list), c.vault.redact(t.review))
 	reply := joinParts(words, shown)
 	switch {
 	case t.final != "":
-		reply = c.redact(t.final)
+		reply = c.vault.redact(t.final)
 	case reply == "":
 		// The model stopped halfway. Say so and show where things stand.
-		reply = c.redact(joinParts(c.lang.text(unavailable), c.nudge(ctx)))
+		reply = c.vault.redact(joinParts(c.lang.text(unavailable), c.nudge(ctx)))
 	case words != "" && t.review == "" && c.reviewed != nil && outcomes.MatchString(words):
 		reply = joinParts(reply, c.lang.text(notBoughtYet))
 	}
@@ -143,7 +142,7 @@ func (c *conversation) finish(ctx context.Context, t *turn, said modelReply) str
 	if !t.private && len(strings.Fields(t.text)) > 2 {
 		c.remember(ctx, "Member wrote: %s", t.text)
 	}
-	return c.reveal(reply)
+	return c.vault.reveal(reply)
 }
 
 const unkept = "[App] The member has not seen that message. It promises something, but no tool runs after your answer. Call the tools you need now, then answer with the result. If nothing is needed, answer again without the promise."
@@ -153,7 +152,7 @@ var promises = regexp.MustCompile(`(?i)\b(?:one sec|just a sec|one moment|hold o
 
 // outcomes are words for a finished or promised purchase, outside of questions.
 // While an order still waits for a yes they get a reminder that it is not bought.
-var outcomes = regexp.MustCompile(`(?i)\b(?:bought|purchased|ordered|paid|buying|placing|(?:i'll|i will|i’ll|let me) (?:buy|order|place)|na-?order|nabili|binili|bibilhin ko|napalit|gipalit|paliton nako|paliton ko|nabayaran|nabayran)\b[^?.!\n]*(?:[.!\n]|$)`)
+var outcomes = regexp.MustCompile(`(?i)\b(?:bought|purchased|ordered|paid|placed|buying|placing|(?:i'll|i will|i’ll|let me) (?:buy|order|place)|na-?order|nagawa na|na-?process|nabili|binili|bibilhin ko|napalit|gipalit|paliton nako|paliton ko|nabayaran|nabayran)\b[^?.!\n]*(?:[.!\n]|$)`)
 
 // shownByApp marks what the app wrote in the history. Members never see it.
 const shownByApp = "[Shown by the app]"
@@ -181,62 +180,6 @@ func tidy(text string) string {
 	return strings.Join(lines, "\n")
 }
 
-var placeholder = regexp.MustCompile(`\[address (\d+)\]`)
-
-// knowPlaces keeps the saved addresses of orders on this side. The model gets
-// placeholders for them.
-func (c *conversation) knowPlaces(orders ...order) {
-	for _, o := range orders {
-		places := o.Matches
-		if o.Quote != nil && o.Address != "" {
-			places = append(slices.Clone(places), o.Address)
-		}
-		for _, place := range places {
-			if !slices.Contains(c.places, place) {
-				c.places = append(c.places, place)
-			}
-		}
-	}
-}
-
-func (c *conversation) redact(text string) string {
-	order := make([]int, len(c.places))
-	for i := range order {
-		order[i] = i
-	}
-	// Longest first, in case one address is part of another.
-	slices.SortStableFunc(order, func(a, b int) int { return len(c.places[b]) - len(c.places[a]) })
-	for _, i := range order {
-		text = strings.ReplaceAll(text, c.places[i], fmt.Sprintf("[address %d]", i+1))
-	}
-	if c.card != "" {
-		text = strings.ReplaceAll(text, c.lang.format("Card ending in %s", c.card), c.lang.format("Card ending in %s", "[card]"))
-	}
-	return text
-}
-
-func (c *conversation) place(text string) string {
-	if m := placeholder.FindStringSubmatch(text); m != nil {
-		if n, _ := strconv.Atoi(m[1]); n > 0 && n <= len(c.places) {
-			return c.places[n-1]
-		}
-	}
-	return ""
-}
-
-func (c *conversation) reveal(text string) string {
-	text = placeholder.ReplaceAllStringFunc(text, func(s string) string {
-		if place := c.place(s); place != "" {
-			return place
-		}
-		return s
-	})
-	if c.card != "" {
-		text = strings.ReplaceAll(text, "[card]", c.card)
-	}
-	return text
-}
-
 // ownWords drops an order review or list the model wrote itself. Only the app
 // shows those, with the real numbers.
 func (c *conversation) ownWords(text string) string {
@@ -255,7 +198,7 @@ func (c *conversation) ownWords(text string) string {
 // heard notes a message the app sent on its own, such as an order update.
 func (c *conversation) heard(text string) {
 	if c.natural() {
-		c.plainly(func() { c.history.say(shownByApp+"\n"+c.redact(text), modelReply{}) })
+		c.plainly(func() { c.history.say(shownByApp+"\n"+c.vault.redact(text), modelReply{}) })
 	}
 }
 

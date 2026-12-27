@@ -76,8 +76,8 @@ type conversation struct {
 	noticed       bool
 	met           bool
 	chatSession   string
-	places        []string
-	card          string
+	vault         vault
+	named         string // The one saved address that fits a name the member wrote.
 	seen          string
 	seenAt        time.Time
 	received      time.Time
@@ -518,7 +518,8 @@ func (l line) describe(title string) string {
 func (c *conversation) loadOrders(ctx context.Context) ([]order, error) {
 	var list struct{ Orders []order }
 	err := api(ctx, c.client, c.token, "/orders", "", nil, &list)
-	c.knowPlaces(list.Orders...)
+	c.vault.learn(list.Orders...)
+	c.vault.loaded = c.vault.loaded || err == nil
 	return list.Orders, err
 }
 
@@ -618,7 +619,7 @@ func (c *conversation) capabilities(ctx context.Context) (capabilities, bool) {
 	var caps capabilities
 	err := api(ctx, c.client, c.token, "/capabilities", "", nil, &caps)
 	if len(caps.Card) == 4 {
-		c.card = caps.Card
+		c.vault.card = caps.Card
 	}
 	return caps, err == nil && caps.Currency == "CAD"
 }
@@ -739,6 +740,6 @@ func (c *conversation) load(ctx context.Context, id string) (order, error) {
 	if err == nil && (o.ID != id || o.Status == "") {
 		err = httpError(502)
 	}
-	c.knowPlaces(o)
+	c.vault.learn(o)
 	return o, err
 }

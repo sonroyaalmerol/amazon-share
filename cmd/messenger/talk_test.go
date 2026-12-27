@@ -61,7 +61,7 @@ const twoOrders = `{"orders":[
 func TestFollowUpAboutListedOrders(t *testing.T) {
 	a, m := newModel(t)
 	client := newCatalogClient(catalogTransport(func(*http.Request) (*http.Response, error) { return eventPage(twoOrders), nil }))
-	c := &conversation{agent: a, client: client, token: "member", noticed: true}
+	c := &conversation{agent: a, vault: vault{loaded: true}, client: client, token: "member", noticed: true}
 
 	m.replies = []string{uses("get_orders", `{"show":true}`), says("Here's the pile 🐾")}
 	got := c.handle(t.Context(), "what did I order", "1")
@@ -114,7 +114,7 @@ func TestShoppingInOwnWords(t *testing.T) {
 		}
 		return eventPage(quotingJSON), nil
 	}))
-	c := &conversation{agent: a, client: client, sender: "123", token: "member", noticed: true, db: trackingDB(t, ":memory:")}
+	c := &conversation{agent: a, vault: vault{loaded: true}, client: client, sender: "123", token: "member", noticed: true, db: trackingDB(t, ":memory:")}
 	m.replies = []string{
 		uses("look_up_products", `{"products":["B000000005"]}`),
 		uses("choose_option", `{"choices":["Black"],"quantity":2}`),
@@ -157,7 +157,7 @@ func reviewChat(t *testing.T, a *shoppingAgent, caps string, confirmed *int) *co
 		t.Fatalf("unexpected request to %s", r.URL)
 		return nil, nil
 	}))
-	return &conversation{agent: a, client: client, sender: "123", token: "member", noticed: true, active: "abc", db: trackingDB(t, ":memory:")}
+	return &conversation{agent: a, vault: vault{loaded: true}, client: client, sender: "123", token: "member", noticed: true, active: "abc", db: trackingDB(t, ":memory:")}
 }
 
 func TestBuyingInOwnWords(t *testing.T) {
@@ -254,7 +254,7 @@ func TestFallsBackToCommands(t *testing.T) {
 		}
 		return eventPage(says("Woof!")), nil
 	})
-	c := &conversation{agent: a, token: "member", noticed: true}
+	c := &conversation{agent: a, vault: vault{loaded: true}, token: "member", noticed: true}
 	if got := c.handle(t.Context(), "cart", "1"); !strings.Contains(got, "empty") || len(c.history.entries) != 0 {
 		t.Fatal(got)
 	}
@@ -280,7 +280,7 @@ func TestFallsBackToCommands(t *testing.T) {
 
 func TestTurningAIOffInOwnWords(t *testing.T) {
 	a, m := newModel(t)
-	c := &conversation{agent: a, token: "member"}
+	c := &conversation{agent: a, vault: vault{loaded: true}, token: "member"}
 	m.replies = []string{uses("turn_ai_off", `{}`)}
 	if got := c.handle(t.Context(), "stop using ai on me", "1"); got != chatIsOff || !c.chatOff || len(c.history.entries) != 0 {
 		t.Fatalf("%q with %d entries", got, len(c.history.entries))
@@ -365,7 +365,7 @@ func TestTidy(t *testing.T) {
 
 func TestRejectedHistoryStartsOver(t *testing.T) {
 	a, m := newModel(t)
-	c := &conversation{agent: a, token: "member", noticed: true}
+	c := &conversation{agent: a, vault: vault{loaded: true}, token: "member", noticed: true}
 	m.replies = []string{`{"choices":[{"message":{"role":"assistant","content":"Woof","reasoning":"because"}}]}`}
 	c.handle(t.Context(), "hi", "1")
 	m.replies = []string{says("Woof again")}
@@ -392,7 +392,7 @@ func TestRejectedHistoryStartsOver(t *testing.T) {
 func TestPromisesAreKept(t *testing.T) {
 	a, m := newModel(t)
 	client := newCatalogClient(catalogTransport(func(*http.Request) (*http.Response, error) { return eventPage(twoOrders), nil }))
-	c := &conversation{agent: a, client: client, token: "member", noticed: true}
+	c := &conversation{agent: a, vault: vault{loaded: true}, client: client, token: "member", noticed: true}
 	m.replies = []string{says("Let me check that, one sec!"), uses("get_orders", `{}`), says("You spent $41.75.")}
 	if got := c.handle(t.Context(), "how much did I spend", "1"); got != "You spent $41.75." {
 		t.Fatal(got)
@@ -407,7 +407,7 @@ func TestPromisesAreKept(t *testing.T) {
 
 func TestModelCannotWriteReviews(t *testing.T) {
 	a, m := newModel(t)
-	c := &conversation{agent: a, token: "member", noticed: true}
+	c := &conversation{agent: a, vault: vault{loaded: true}, token: "member", noticed: true}
 	for _, fake := range []string{"On it!\n\n**Here's your order:**\n- 3 x Hat\n**TOTAL: $1.00 Canadian**", "On it!\nTOTAL: $1.00", "On it!\n" + shownByApp + "\nHat"} {
 		m.replies = []string{says(fake)}
 		if got := c.handle(t.Context(), "make it three", "1"); got != "On it!" {

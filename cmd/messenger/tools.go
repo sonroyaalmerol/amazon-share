@@ -107,6 +107,19 @@ type toolArguments struct {
 	Language   string
 }
 
+// unmask puts the real values back into what the model asked for.
+func (c *conversation) unmask(args *toolArguments) {
+	args.Products = slices.Clone(args.Products)
+	for _, list := range [][]string{args.Products, args.Choices} {
+		for i := range list {
+			list[i] = c.vault.reveal(list[i])
+		}
+	}
+	for _, value := range []*string{&args.Address, &args.Value, &args.Search} {
+		*value = c.vault.reveal(*value)
+	}
+}
+
 // use runs one tool and returns what the model gets to read.
 func (c *conversation) use(ctx context.Context, t *turn, call toolCall) string {
 	if t.final != "" {
@@ -115,6 +128,13 @@ func (c *conversation) use(ctx context.Context, t *turn, call toolCall) string {
 	var args toolArguments
 	if s := strings.TrimSpace(call.Function.Arguments); s != "" && json.Unmarshal([]byte(s), &args) != nil {
 		return "Those arguments don't fit this tool. Nothing was done."
+	}
+	sent := args.Products
+	c.unmask(&args)
+	for i, product := range sent {
+		if args.Products[i] != product && shortURL(args.Products[i]) == "" && productASIN(args.Products[i]) == "" {
+			return "That is not an Amazon product link. Nothing was opened."
+		}
 	}
 	before := c.reviewed
 	result := c.run(ctx, t, call.Function.Name, args)
@@ -165,16 +185,21 @@ func (c *conversation) run(ctx context.Context, t *turn, name string, args toolA
 		return c.direct(ctx, fmt.Sprintf("qty %d %d", args.Line, *args.Quantity), "")
 	case "set_address":
 		t.private = true
+		c.named = ""
 		return c.setAddress(ctx, args.Address, t.messageID)
 	case "list_addresses":
 		if _, err := c.loadOrders(ctx); err != nil {
 			return c.lang.text(unavailable)
 		}
-		if len(c.places) == 0 {
+		if len(c.vault.places) == 0 {
 			return "None used yet. The member can give a name or street and Amazon's saved addresses are searched for it."
 		}
-		return strings.Join(c.places, "\n")
+		return strings.Join(c.vault.places, "\n")
 	case "get_total":
+		if named := c.named; c.assumed && named != "" && named != c.draft.Address {
+			c.named = "" // Once is enough, the name may have been about something else.
+			return "No total requested yet. The suggested address is " + c.draft.Address + ", but the member named someone or somewhere that fits " + named + ". Call set_address with the right one, or ask which."
+		}
 		return c.direct(ctx, "checkout", t.messageID)
 	case "review_order":
 		return c.direct(ctx, "status", "")
@@ -207,11 +232,12 @@ func (c *conversation) run(ctx context.Context, t *turn, name string, args toolA
 		return c.direct(ctx, "accept terms", "")
 	case "personalize":
 		t.private = true
+		c.vault.learnItem(item{Customization: map[string]string{"": args.Value}})
 		return c.direct(ctx, fmt.Sprintf("set %d %s", args.Field, args.Value), "")
 	case "personalization_choices":
 		return c.direct(ctx, fmt.Sprintf("options %d%s", args.Field, page), "")
 	case "search_notes":
-		return c.recall(ctx, args.Search)
+		return c.vault.mask(c.recall(ctx, args.Search))
 	case "set_language":
 		c.lang = c.lang.base()
 		reply := c.chooseLanguage(ctx, "language "+args.Language)
@@ -242,7 +268,7 @@ func (c *conversation) lookUp(ctx context.Context, products []string) string {
 			}
 			link, source = "asin "+asin, asin
 		}
-		if source == "" || !c.history.mentions(source) {
+		if source == "" || !c.history.mentions(source) && !slices.Contains(c.vault.links, link) && !slices.Contains(c.vault.links, product) {
 			return "That is not a product link or ASIN from the conversation. Nothing was opened. Ask for the Amazon link."
 		}
 		if !slices.Contains(links, link) {
@@ -281,19 +307,18 @@ func (c *conversation) chooseOption(ctx context.Context, args toolArguments) str
 }
 
 func (c *conversation) setAddress(ctx context.Context, address, messageID string) string {
-	if len(c.places) == 0 {
+	if len(c.vault.places) == 0 {
 		if _, err := c.loadOrders(ctx); err != nil {
 			return c.lang.text(unavailable)
 		}
 	}
-	label := c.place(address)
-	if label == "" {
+	label := address
+	if !slices.Contains(c.vault.places, address) {
 		if strings.TrimSpace(address) == "" || placeholder.MatchString(address) {
 			return "There is no such saved address. Nothing was changed."
 		}
-		label = address
 		var fits []string
-		for _, place := range c.places {
+		for _, place := range c.vault.places {
 			if containsWords(place, address) {
 				fits = append(fits, place)
 			}
@@ -304,6 +329,9 @@ func (c *conversation) setAddress(ctx context.Context, address, messageID string
 		case len(fits) > 1:
 			return "Several saved addresses fit. Nothing was changed yet. Ask which one:\n" + strings.Join(fits, "\n")
 		}
+	}
+	if !slices.Contains(c.vault.places, label) {
+		c.vault.hide(label)
 	}
 	return c.direct(ctx, "address "+label, messageID)
 }
@@ -320,7 +348,7 @@ func (c *conversation) buy(ctx context.Context, t *turn) string {
 	if c.seen != c.reviewed.ID || c.received.Before(c.seenAt) {
 		return "Nothing was bought. The member wrote this before seeing this total. Ask whether to buy it now."
 	}
-	if c.live && !c.agent.agrees(ctx, c.history.said, t.text, c.chatSession) {
+	if c.live && !c.agent.agrees(ctx, c.history.said, t.masked, c.chatSession) {
 		return "Nothing was bought. That message is not a clear yes. Ask plainly whether to buy it for " + money(c.reviewed.Total) + "."
 	}
 	t.final = c.direct(ctx, "confirm "+c.reviewed.code(), "")

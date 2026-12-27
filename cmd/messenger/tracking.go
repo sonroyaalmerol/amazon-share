@@ -60,7 +60,7 @@ func orderNotifications(chats map[string]*conversation, reply func(context.Conte
 		send := reply
 		chat := chats[sender]
 		if chat != nil && chat.natural() {
-			chat.knowPlaces(event.Order)
+			chat.vault.learn(event.Order)
 			chat.plainly(func() { text, _ = event.notification(chat.lang) })
 			deliver := send
 			send = func(ctx context.Context, sender, text string) error {
